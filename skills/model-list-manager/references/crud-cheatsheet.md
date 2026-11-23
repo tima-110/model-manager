@@ -69,10 +69,12 @@ Reads are always safe; every command below mutates `models.json` unless noted.
   entries.
 - Rejected writes: unknown model/variant, self-edges, cycle-closing orders
   (confirm every target exists in `models list` first). Blocked/unservable
-  targets and Weak/Dead-assessed provider copies are skipped at generation
-  with a warning (unscanned copies are kept). User entries lead the
-  generated chain and are never truncated; the auto downhill tail fills the
-  remainder.
+  targets are skipped at generation with a warning and a `# user fallback ...`
+  comment at the end of that chain in the generated YAML, so nothing is
+  dropped silently; targets Dead on every provider are parked at the end of
+  the chain (Weak and unscanned copies are kept). User entries lead the
+  generated chain and are never truncated; the auto tail, ordered by
+  composite score, fills the remainder.
 
 ## Verify after every change
 1. `models list` — variant present, slug + providers attached.

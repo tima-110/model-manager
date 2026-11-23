@@ -29,8 +29,9 @@ library. Never assume a write; every mutation needs explicit user confirmation.
    `fetched_at` staleness.
 4. `aliases resolve <id>` / `aliases discover <provider> <ids>` — what is
    already mapped vs unmapped.
-5. Scan summaries + `model_blocks.json` — health per provider ID (cite
-   timestamps; old "Good" is a rumor).
+5. Scan summaries (`model_scan.json` for the routine mapped-only sweep,
+   `*_scan.json` for the full-cache sweep) + `model_blocks.json` — health per
+   provider ID (cite timestamps; old "Good" is a rumor).
 
 Detail: `references/crud-cheatsheet.md`. State-file layout: see
 `../litellm-free-coverage/references/data-map.md`.
@@ -142,9 +143,12 @@ radar pin dropdown, where they draw grouped color-coded benchmark lines.
 Fallbacks pin the head of a variant's generated LiteLLM chain. They are
 stored as `fallbacks` (ordered `model/variant` strings) on the variant in
 `models.json`; the generator expands them first, in user order, with no
-tier/rank filtering, then appends the auto-generated downhill tail. User
-entries are never truncated; blocked, unservable, or Weak/Dead-assessed
-provider copies are skipped with a warning (unscanned copies are kept). Reachable as `models fallback ...` (alias: `models variant
+tier/rank filtering, then appends the auto tail ordered by composite score.
+User entries are never truncated; unservable or blocked targets are skipped
+with a warning and leave a `# user fallback ...` comment at the end of that
+chain in the generated YAML, so nothing is removed silently; targets Dead on
+every provider are parked at the end of the chain (Weak and unscanned copies
+are kept). Reachable as `models fallback ...` (alias: `models variant
 fallback ...`).
 
 - **Read**: `models fallback list [--model <m>] [--variant <v>] [--json]` —
@@ -164,11 +168,33 @@ fallback ...`).
   shortens or reorders an existing list.
 - **Verify**: `models fallback list`, then regenerate the fallbacks YAML /
   `dashboard` and confirm the "User-Defined Variant Fallbacks" table renders.
-- **Stub aliases**: `litellm generate router_settings` appends a mirrored
-  fallback entry per stub alias (`alias` gets its target's full chain
+- **Stub and generated aliases**: `litellm generate router_settings` appends a
+  mirrored fallback entry per alias — hand-written stub aliases and the
+  generated `tier1/2/3` aliases (`alias` gets its target's full chain
   verbatim; hand-written alias entries win; aliases pointing at chainless
-  targets are skipped). Verify by grepping the generated router YAML for the
-  alias key (e.g. `gemini-flash` matches `gemini-3.8-flash`'s chain).
+  targets are skipped with a warning). Verify by grepping the generated router
+  YAML for the alias key (e.g. `gemini-flash` matches `gemini-3.8-flash`'s
+  chain, `tier1` matches `gemini-4-carbon`'s).
+
+## Workflow B4 — health scan (`models scan`)
+
+`models scan` probes only the provider IDs mapped in `models.json` that the
+provider still lists (mapped ∩ fetched) — the routine sweep; `providers ...
+scan` remains the full-cache deep sweep. It writes `data_dir/model_scan.json`,
+folds assessments into the block ledger, and writes scan status
+(`availability`, `avg_latency`, `assessment`, `scan_timestamp`) back into
+`models.json`. Excluded mappings (variant- or provider-level
+`include_in_litellm: false`) are skipped unless `--include-excluded`.
+
+- **Scope**: `-p/--provider <p>` (repeatable or comma-separated) narrows it;
+  `--filter/-f <substr>` narrows by provider-ID substring; `--max-scans`
+  cycles per model (default: config `scan_count`); `--dry-run` lists targets
+  only.
+- **Approval**: it spends API calls and can flip ledger blocks (a healthy
+  assessment releases, a hard-fail assessment blocks). Propose the scope and
+  expected target count before running; never run it as a "read".
+- **Verify**: `models list` for refreshed scan status, `doctor` blocked-models
+  section, and `model_scan.json` `metadata.scanned` vs `up`.
 
 ## Workflow C — change packet
 
@@ -190,10 +216,11 @@ ALWAYS use this exact structure before any write:
 - Confirm before every write to `models.json` (including `reference-sets`
   create/add-item/remove and `models fallback` add/set/remove/clear). Reads and `--dry-run` previews
   are always safe; writes change tiering, aliases, and downstream YAMLs.
-- No `--yolo`, no `providers fetch-all`, no live scans, no `scores fetch`,
-  no `litellm generate` (even `--dry-run` is a separate skill's job), no
-  `schedule install/remove` without explicit approval — they spend money,
-  move files, or auto-accept mappings the user hasn't seen.
+- No `--yolo`, no `providers fetch-all`, no live scans (`models scan`,
+  `providers ... scan`), no `scores fetch`, no `litellm generate` (even
+  `--dry-run` is a separate skill's job), no `schedule install/remove` without
+  explicit approval — they spend money, move files, or auto-accept mappings the
+  user hasn't seen.
 - Never touch hand-managed files: router stub, `keys.env`, paid YAMLs, keyring
   (read-only via `auth list`). `models.json` writes go through CLI commands,
   never hand-edited JSON.

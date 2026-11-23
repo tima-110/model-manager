@@ -20,6 +20,9 @@
 - `auth set` — writes keychain (only at user request)
 - `litellm generate all --dry-run` — safe preview; without `--dry-run` writes `/etc/litellm`
 - `litellm scan [--dry-run]` — hits live APIs (spend); `--dry-run` only lists targets
+- `models scan [-p <providers>] [--include-excluded]` — mapped-only health
+  sweep (network + API spend); rewrites `model_scan.json`, `models.json` scan
+  status, and the block ledger
 - `providers fetch-all`, `providers ... scan` — network + API spend, rewrites caches
 - `scores fetch` — rewrites scores (tier inputs shift; aliases may reshuffle)
 - `schedule install/remove`, cost-map builds — system-level side effects

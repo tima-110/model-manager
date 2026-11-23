@@ -9,8 +9,11 @@ check `fetched_at`), (2) clean probe or Active/Good scan summary, (3) no
 paid, gated, or stale).
 
 ## "Healthy / ready to serve"
-`litellm_scan.json` `up` status with a fresh timestamp beats provider-scan
-`Good` (proxy-level proof > upstream ping). State which one you're citing.
+`litellm_scan.json` `up` status with a fresh timestamp beats any upstream scan
+(proxy-level proof > upstream ping). Between upstream sources, prefer the most
+recent: `models scan` (`model_scan.json`) is the routine mapped-only sweep,
+`<provider>_scan.json` the full-cache deep sweep; both write the same summary
+shape and fold into `models.json`. State which one you're citing.
 Single samples are noisy — say so when the record is thin.
 
 ## "New version of Y"

@@ -12,14 +12,22 @@ Config: `~/.config/model-manager/config.toml`.
   `{model, variant, aa_slug}`) rendered in `dashboard.html` and pinnable as
   `refset/<id>` groups in `radar.html`. Variant-level `fallbacks[]`: ordered
   user-defined `model/variant` targets, expanded first (in user order) when
-  the fallbacks YAML is generated, then the auto downhill tail. Weak/Dead
-  provider copies are skipped in expansion (unscanned copies are kept).
+  the fallbacks YAML is generated, then the auto tail ordered by composite
+  score. Targets Dead on every provider are parked at the end of the chain;
+  Weak and unscanned copies are kept. Unservable user targets are never
+  dropped silently: they leave a `# user fallback ...` comment at the end of
+  the chain in the generated YAML.
 - `model_scores.json` — processed AA scores keyed by `aa_slug`
   (`intelligence`, `coding`, `agentic`, `ttft`, `tps`). Agentic comes from the
   AA language-models API, not the model-list endpoint.
 - `aa_raw_response.json` — raw API dump (debugging only).
 
 ## Health & availability
+- `model_scan.json` — routine health scan written by `models scan`: only the
+  provider IDs mapped in `models.json` that the provider still lists (mapped ∩
+  fetched), grouped per provider, same summary shape. Results are folded into
+  `models.json` scan status and the block ledger. The weekly pipeline uses
+  this; `<provider>_scan.json` below stays the ad-hoc full-cache sweep.
 - `<provider>_scan.json` — per-model ping history + summary (`availability`,
   `avg_latency`, `assessment`: Good/Slow/Weak/Dead/Unsupported/Unknown/
   Ratelimited/Unauthorized/Not Found). Missing file = unscanned, not unhealthy.
@@ -38,7 +46,8 @@ Config: `~/.config/model-manager/config.toml`.
 - Per-provider `model_list` YAMLs (`*-test.yaml` = staging).
 - `litellm-fallbacks.yaml`, `litellm-aliases.yaml` (tier1/2/3 only),
   `litellm-router_settings.yaml` (merged: stub hand aliases + generated tiers —
-  the complete alias set lives here, 13 keys typical).
+  the complete alias set lives here, and every alias inherits its target's
+  fallback chain).
 - `litellm-router_settings-stub.yaml` — hand-managed, never overwritten,
   never touched by automation. May reference paid models added outside the tool.
 - `restart_requests.jsonl` — restart orders for the external watcher.

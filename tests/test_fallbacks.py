@@ -392,8 +392,10 @@ def test_user_defined_fallbacks_respected(tmp_path: Path):
     subj = "ollama/deepseek-v4-flash"
 
     assert subj in by_key
-    # Same variant other provider first
-    assert by_key[subj][0] == "nvidia_nim/deepseek-v4-flash"
+    # A Dead copy of the subject's own variant is never a hop; live user
+    # picks lead the chain in user order.
+    assert by_key[subj][0] == "ollama/glm-5.1"
+    assert "nvidia_nim/deepseek-v4-flash" not in by_key[subj]
     # Respect user-requested order: glm-5.1 before minimax-m2.7
     assert "ollama/glm-5.1" in by_key[subj]
     assert "ollama/minimax-m2.7" in by_key[subj]
@@ -421,6 +423,46 @@ def test_user_defined_fallbacks_blocked_skipped(tmp_path: Path):
     assert "nvidia_nim/minimax-m2.7" not in by_key[subj]
     # glm-5.1 should be included
     assert "ollama/glm-5.1" in by_key[subj]
+
+
+def test_user_defined_weak_kept_dead_appended_last(tmp_path: Path):
+    """Weak targets survive; a target Dead everywhere is parked at the end."""
+    from model_manager.domain import models
+
+    cfg = _cfg(tmp_path)
+    _write(tmp_path, {
+        "subject": {
+            "display_name": "Subject", "family": "x", "default_variant": "standard",
+            "variants": {"standard": _variant({
+                "nvidia": {"subject-pid": {"assessment": "Active", "availability": 1.0}},
+            }, {"intelligence": 60, "coding": 60}, tag="tier-3")},
+        },
+        "weak-one": {
+            "display_name": "Weak One", "family": "x", "default_variant": "standard",
+            "variants": {"standard": _variant({
+                "nvidia": {"weak-pid": {"assessment": "Weak", "availability": 0.1}},
+            }, {"intelligence": 50, "coding": 50}, tag="tier-1")},
+        },
+        "dead-one": {
+            "display_name": "Dead One", "family": "x", "default_variant": "standard",
+            "variants": {"standard": _variant({
+                "nvidia": {"dead-pid": {"assessment": "Dead", "availability": 0.0}},
+            }, {"intelligence": 40, "coding": 40}, tag="tier-1")},
+        },
+    })
+    # Both targets live in tier-1, so they cannot arrive via the same-tier
+    # auto tail: only the user expansion can put them in the chain.
+    models.set_variant_fallbacks(
+        cfg, "subject", "standard", ["weak-one/standard", "dead-one/standard"])
+
+    result = fallbacks.build_fallbacks(cfg)
+    by_key = {next(iter(m)): list(m.values())[0] for m in result}
+
+    # Weak leads (user order), the all-Dead target is last.
+    assert by_key["nvidia_nim/subject-pid"] == [
+        "nvidia_nim/weak-pid",
+        "nvidia_nim/dead-pid",
+    ]
 
 
 def test_user_defined_fallbacks_crud_cli(tmp_path: Path):
@@ -533,7 +575,7 @@ def test_user_fallbacks_first_then_auto_tail(tmp_path: Path):
     by_key = {next(iter(m)): list(m.values())[0] for m in result}
     subj = "ollama/deepseek-v4-flash"
 
-    assert by_key[subj][0] == "nvidia_nim/deepseek-v4-flash"
+    assert by_key[subj][0] == "ollama/glm-5.1"
     # User target precedes the auto-generated same-tier tail.
     assert "ollama/glm-5.1" in by_key[subj]
     assert "ollama/minimax-m2.7" in by_key[subj]
@@ -571,7 +613,7 @@ def test_user_fallbacks_skip_dead_copies_keep_healthy(tmp_path: Path):
     assert "nvidia_nim/glm-5.1" not in by_key[subj]
 
 
-def test_user_fallbacks_all_dead_target_skipped(tmp_path: Path, caplog):
+def test_user_fallbacks_all_dead_target_appended_last(tmp_path: Path, caplog):
     import logging
 
     from model_manager.domain import models
@@ -595,10 +637,133 @@ def test_user_fallbacks_all_dead_target_skipped(tmp_path: Path, caplog):
     by_key = {next(iter(m)): list(m.values())[0] for m in result}
     subj = "ollama/deepseek-v4-flash"
 
-    assert not any("sickly" in name for name in by_key[subj])
-    # Auto tail still fills the chain.
-    assert len(by_key[subj]) > 0
-    assert "no healthy provider copies" in caplog.text
+    # The all-Dead user target is kept, but parked after the auto tail.
+    assert by_key[subj][-2:] == ["nvidia_nim/sickly", "ollama/sickly"]
+    assert len(by_key[subj]) > 2
+    assert "Dead on every provider" in caplog.text
+
+
+def test_user_fallback_skipped_is_commented(tmp_path: Path):
+    """An unservable user target leaves a comment, never a silent removal."""
+    from model_manager.domain import blocks, models
+
+    cfg = _cfg(tmp_path)
+    _write(tmp_path, {
+        "subject": {
+            "display_name": "Subject", "family": "x", "default_variant": "standard",
+            "variants": {"standard": _variant({
+                "nvidia": {"subj-pid": {"assessment": "Active", "availability": 1.0}},
+            }, {"intelligence": 60, "coding": 60}, tag="tier-3")},
+        },
+        "sibling": {
+            "display_name": "Sibling", "family": "x", "default_variant": "standard",
+            "variants": {"standard": _variant({
+                "nvidia": {"sib-pid": {"assessment": "Active", "availability": 1.0}},
+            }, {"intelligence": 50, "coding": 50}, tag="tier-3")},
+        },
+        "blocked": {
+            "display_name": "Blocked", "family": "x", "default_variant": "standard",
+            "variants": {"standard": _variant({
+                "nvidia": {"blocked-pid": {"assessment": "Active", "availability": 1.0}},
+            }, {"intelligence": 40, "coding": 40}, tag="tier-3")},
+        },
+    })
+    blocks.record_observation(
+        cfg, [blocks.provider_key("nvidia", "blocked-pid")],
+        blocked=True, reason="scan assessment: Unauthorized", source="scan",
+    )
+    models.set_variant_fallbacks(cfg, "subject", "standard", ["blocked/standard"])
+
+    text = fallbacks.generate_fallbacks_yaml(cfg, dry_run=True)
+
+    assert (
+        "  # user fallback 'blocked/standard' skipped: no servable providers"
+        in text
+    )
+    doc = yaml.safe_load(text)  # comments stay comments
+    by_key = {next(iter(m)): m[next(iter(m))] for m in doc["fallbacks"]}
+    assert by_key["nvidia_nim/subj-pid"] == ["nvidia_nim/sib-pid"]
+
+    lines = text.splitlines()
+    start = next(i for i, ln in enumerate(lines) if "subj-pid" in ln)
+    end = next(
+        (i for i in range(start + 1, len(lines)) if lines[i].startswith("- ")),
+        len(lines),
+    )
+    comment_rows = [
+        i for i in range(start, end) if "# user fallback" in lines[i]
+    ]
+    assert comment_rows and comment_rows[0] > start
+
+
+def test_user_fallback_parked_dead_is_commented(tmp_path: Path):
+    from model_manager.domain import models
+
+    cfg = _cfg(tmp_path)
+    _write(tmp_path, {
+        "subject": {
+            "display_name": "Subject", "family": "x", "default_variant": "standard",
+            "variants": {"standard": _variant({
+                "nvidia": {"subj-pid": {"assessment": "Active", "availability": 1.0}},
+            }, {"intelligence": 60, "coding": 60}, tag="tier-3")},
+        },
+        "deadone": {
+            "display_name": "Dead One", "family": "x", "default_variant": "standard",
+            "variants": {"standard": _variant({
+                "nvidia": {"dead-pid": {"assessment": "Dead", "availability": 0.0}},
+            }, {"intelligence": 40, "coding": 40}, tag="tier-1")},
+        },
+    })
+    models.set_variant_fallbacks(cfg, "subject", "standard", ["deadone/standard"])
+
+    text = fallbacks.generate_fallbacks_yaml(cfg, dry_run=True)
+
+    assert (
+        "  # user fallback 'deadone/standard' parked at the end: "
+        "dead on every provider" in text
+    )
+    doc = yaml.safe_load(text)
+    by_key = {next(iter(m)): m[next(iter(m))] for m in doc["fallbacks"]}
+    assert by_key["nvidia_nim/subj-pid"][-1] == "nvidia_nim/dead-pid"
+
+
+def test_user_fallback_comment_on_empty_chain(tmp_path: Path):
+    """A subject with no chain still carries the note, via an empty list."""
+    from model_manager.domain import blocks, models
+
+    cfg = _cfg(tmp_path)
+    _write(tmp_path, {
+        "lonely": {
+            "display_name": "Lonely", "family": "x", "default_variant": "standard",
+            "variants": {"standard": _variant({
+                "nvidia": {"lonely-pid": {"assessment": "Active", "availability": 1.0}},
+            }, {"intelligence": 10, "coding": 10}, tag="tier-3")},
+        },
+        "blocked": {
+            "display_name": "Blocked", "family": "x", "default_variant": "standard",
+            "variants": {"standard": _variant({
+                "nvidia": {"blocked-pid": {"assessment": "Active", "availability": 1.0}},
+            }, {"intelligence": 20, "coding": 20}, tag="tier-3")},
+        },
+    })
+    blocks.record_observation(
+        cfg, [blocks.provider_key("nvidia", "blocked-pid")],
+        blocked=True, reason="scan assessment: Unauthorized", source="scan",
+    )
+    models.set_variant_fallbacks(cfg, "lonely", "standard", ["blocked/standard"])
+
+    text = fallbacks.generate_fallbacks_yaml(cfg, dry_run=True)
+
+    assert '- "nvidia_nim/lonely-pid": []' in text
+    assert "user fallback 'blocked/standard' skipped: no servable providers" in text
+    doc = yaml.safe_load(text)
+    by_key = {next(iter(m)): m[next(iter(m))] for m in doc["fallbacks"]}
+    assert by_key["nvidia_nim/lonely-pid"] == []
+    report = fallbacks.validate_fallbacks(
+        doc["fallbacks"], {"nvidia_nim/lonely-pid"}
+    )
+    assert report["malformed"] == []
+    assert report["cycles"] == []
 
 
 def test_user_fallbacks_cli_rejects_bad_targets(tmp_path: Path):

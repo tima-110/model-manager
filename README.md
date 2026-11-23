@@ -84,6 +84,7 @@ Writes the default `config.toml` if none exists (never overwrites), verifies the
 | Command | Description | Arguments / Flags |
 | :--- | :--- | :--- |
 | `models list` | List conceptual models with variants, providers, and scan status | `--config`, `--json` |
+| `models scan` | Scan only the models mapped in `models.json` (mapped ∩ fetched); writes `model_scan.json`, folds results into the availability ledger, updates scan status | `--provider/-p` (repeatable or comma-separated), `--include-excluded`, `--filter/-f`, `--max-scans`, `--dry-run`, `--json`, `--debug`, `--config` |
 | `models add MODEL` | Add or update a conceptual model | `MODEL` (required); `--family/-f`, `--display-name/-d`, `--default-variant/-v`, `--config`, `--json` |
 | `models remove MODEL` | Remove a conceptual model from the library | `MODEL` (required); `--config`, `--json` |
 | `models discover MODEL_ID` | Guided discovery and mapping of provider IDs to a conceptual model | `MODEL_ID` (required); `--provider/-p`, `--refresh`, `--yolo`, `--config` |
@@ -99,7 +100,7 @@ Writes the default `config.toml` if none exists (never overwrites), verifies the
 | `models fallback remove MODEL VARIANT TARGET` | Remove one fallback target from a variant | `MODEL`, `VARIANT`, `TARGET` (required); `--config`, `--json` |
 | `models fallback clear MODEL VARIANT` | Clear all user-defined fallbacks from a variant | `MODEL`, `VARIANT` (required); `--config`, `--json` |
 
-User-defined fallbacks pin the head of a variant's generated chain: `generate fallbacks` expands them first in user order (Weak/Dead provider copies skipped), then appends the auto-generated downhill tail. Targets accept short form (`gemini-3.7` resolves via the target's `default_variant`) or full `model/variant`. Unknown targets, self-edges, and cycle-closing writes are rejected. Also reachable as `models variant fallback ...`.
+User-defined fallbacks pin the head of a variant's generated chain: `generate fallbacks` expands them first in user order (targets that are Dead on every provider are parked at the end of the chain), then appends the auto-generated tail, ordered by score. Nothing you configure disappears silently: any target that could not be served as written (blocked, excluded, unregistered, cycle-dropping) leaves a `# user fallback '...' ...` comment at the end of that chain in the generated YAML. Targets accept short form (`gemini-3.7` resolves via the target's `default_variant`) or full `model/variant`. Unknown targets, self-edges, and cycle-closing writes are rejected. Also reachable as `models variant fallback ...`.
 
 ### `scores` — Manage Artificial Analysis score ingestion
 
@@ -147,7 +148,7 @@ Top-level batch commands plus one `fetch`/`scan` pair per provider (`openrouter`
 | `providers huggingface fetch` | Query free HuggingFace models | `--probe`, `--config`, `--json` |
 | `providers huggingface scan` | Scan health of HuggingFace models | `--config`, `--filter/-f`, `--only-up`, `--only-down`, `--json`, `--max-scans`, `--debug` |
 
-`fetch` requires no key for OpenRouter; other providers need their key in the keychain. `scan` requires a provider cache (run `fetch` first). `--probe` verifies availability with a minimal request during fetch. `--debug` writes request/response logs to stdout and a timestamped JSON file.
+`fetch` requires no key for OpenRouter; other providers need their key in the keychain. `scan` requires a provider cache (run `fetch` first) and probes **every** model in that cache — an ad-hoc deep sweep. For routine health data use `models scan`, which only probes the models your library actually ships. `--probe` verifies availability with a minimal request during fetch. `--debug` writes request/response logs to stdout and a timestamped JSON file.
 
 ### `auth` — Manage secure API keys in the system keychain
 
@@ -225,7 +226,7 @@ Prints a health report covering Python/package versions, config parse, data dire
 | :--- | :--- | :--- |
 | `schedule install` | Install the OS service/timer (systemd user timer on Linux, launchd on macOS) and enable the schedule in config | `--frequency/-f` (`daily`, `hourly`, `weekly`; default `daily`), `--day/-d` (weekly only; default `monday`), `--time/-t` (`HH:MM`; default `02:00`), `--max-scans/-m` (default `2`), `--config` |
 | `schedule status` | Show schedule configuration and whether the service file is installed | `--config` |
-| `schedule run` | Execute the full pipeline immediately (scores → provider fetch/scan → `generate all` → restart → poll + proxy validation scan → conditional re-generate + second restart → dashboard → prices → radar) | `--config`, `--env-file` |
+| `schedule run` | Execute the full pipeline immediately (scores → provider fetch → model-list scan → `generate all` → restart → poll + proxy validation scan → conditional re-generate + second restart → dashboard → prices → radar) | `--config`, `--env-file` |
 | `schedule remove` | Stop, delete the service/timer and its secrets file, disable the schedule in config | `--config` |
 
 Each run appends a `{timestamp, steps, errors}` record to `data_dir/schedule_runs.jsonl` and exits non-zero when any step errors, so timer failures show up in `systemctl status`. After each generate, configs are integrity-checked and the restart is skipped on failure — never bounce LiteLLM into invalid configs. The restart-request log (`restart_requests.jsonl`) is left untouched — an external watcher consumes it as restart orders.

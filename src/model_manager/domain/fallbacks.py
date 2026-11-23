@@ -26,10 +26,11 @@ STATUS_RANK = {
 }
 UNKNOWN_RANK = 6
 
-# Provider copies assessed Weak or Dead are skipped when expanding
-# user-defined fallback targets: LiteLLM would only pay a timeout there.
-# Unscanned copies (UNKNOWN_RANK) are kept — no signal means no exclusion.
-UNHEALTHY_RANKS = frozenset({STATUS_RANK["weak"], STATUS_RANK["dead"]})
+# User-defined fallback targets are dropped only when every provider copy is
+# assessed Dead: nothing answers there, so the hop is pure latency. Weak and
+# Slow copies are kept — they still respond, and the user asked for them by
+# name. Unscanned copies (UNKNOWN_RANK) are kept too: no signal, no exclusion.
+DEAD_RANKS = frozenset({STATUS_RANK["dead"]})
 
 
 def status_rank(assessment: str | None) -> int:
@@ -157,11 +158,15 @@ def _global_rank_table(
 ) -> dict[str, tuple]:
     """Rank every model_name so fallback edges only point 'downhill'.
 
-    Reuses the alias priority (``[tier_providers.<tier>]`` provider order
-    first, variant composite second, status/availability as tiebreaks):
+    Score leads, provider preference only breaks near-ties:
 
-        (tier_weight, provider_index, -composite, status_rank,
+        (tier_weight, -composite, provider_index, status_rank,
          -availability, model_name)
+
+    The earlier provider-first ordering kept a whole provider out of another
+    provider's tail regardless of score, which starved chains of the closest
+    scoring model. Tier weight still dominates so an in-tier target always
+    beats a weaker-tier one.
     """
     from model_manager.domain.model_group_aliases import _provider_order
 
@@ -180,8 +185,8 @@ def _global_rank_table(
                 pidx = len(order)
             ranks[mn] = (
                 _TIER_WEIGHT.get(tier, 3),
-                pidx,
                 -det["composite"],
+                pidx,
                 det["status_rank"],
                 -det["availability"],
                 mn,
@@ -412,82 +417,104 @@ def sanitize_fallbacks(
 def build_fallbacks(config: AppConfig, limit: int = 5) -> list[dict[str, list[str]]]:
     """Build DAG fallback assignments keyed on each provider's model_name.
 
+    Thin wrapper over :func:`build_fallbacks_with_notes`; see that function
+    for the selection rules.
+    """
+    built, _notes = build_fallbacks_with_notes(config, limit=limit)
+    return built
+
+
+def build_fallbacks_with_notes(
+    config: AppConfig, limit: int = 5
+) -> tuple[list[dict[str, list[str]]], dict[str, list[str]]]:
+    """Build fallbacks plus per-subject notes about user-defined picks.
+
+    Returns ``(fallbacks, notes)`` where *notes* maps a subject model_name to
+    human-readable explanations for every user-defined fallback that did not
+    make the chain as written. Nothing the user configured is removed
+    silently: unservable or cycle-dropped targets are reported here and
+    :func:`dump_fallbacks_with_notes` writes them into the YAML as comments.
+
     For each LiteLLM-included variant, every provider-backed model_name maps
     to a prioritized list of fallbacks: first the same variant served by
-    other providers (status-ordered), then same-tier variants ordered by the
-    alias priority (``[tier_providers.<tier>]`` provider order, then
-    composite), capped at *limit* entries.
+    other live providers (status-ordered), then same-tier variants ordered by
+    composite score (``[tier_providers.<tier>]`` provider order breaking
+    near-ties), capped at *limit* entries. Dead copies are never used as
+    targets in either phase — a hop to a model the last scan found down only
+    buys a timeout. Weak, Slow, Ratelimited, and unscanned copies stay
+    eligible.
 
     User-defined variant fallbacks (``fallbacks`` in models.json) are
-    expanded first, in user order, with no tier/rank filtering — only
-    unservable targets (unknown variant, excluded from LiteLLM, or fully
-    blocked) and provider copies assessed Weak/Dead are skipped with a
-    warning; unscanned copies are kept. The auto-generated downhill tail
-    is appended after the user entries to fill up to *limit*; user entries
-    are never truncated (the list may exceed *limit* when the user
-    configured more). Targets outside the generated ``model_list``/aliases
-    are omitted, as are subjects left with no valid target.
+    expanded first, in user order: live targets lead the chain in the order
+    the user gave, and targets that are Dead on every provider are kept but
+    parked after the auto tail, still in user order. Only unservable targets
+    (unknown variant, excluded from LiteLLM, or fully blocked) are dropped,
+    and each drop is noted. The auto-generated downhill tail fills up to
+    *limit* after the live user entries; user entries are never truncated,
+    and Dead user entries sit after the capped tail, so the list may exceed
+    *limit*. Targets outside the generated ``model_list``/aliases are
+    omitted, as are subjects left with no valid target.
 
     The result passes through :func:`sanitize_fallbacks`, which drops any
     residual cycle-closing back-edge (order-preserving, so earlier — i.e.
-    user — entries win), and :func:`generate_fallbacks_yaml` re-validates
-    with :func:`assert_valid_fallbacks` before serializing.
+    user — entries win); any user target lost that way is noted too, and
+    :func:`generate_fallbacks_yaml` re-validates with
+    :func:`assert_valid_fallbacks` before serializing.
     """
-    from model_manager.domain.model_group_aliases import _provider_order
-
     groups = _collect_variants(config)
     ranks = _global_rank_table(config, groups)
     valid = collect_valid_model_names(config)
-
-    orders = {
-        attr: _provider_order(config, attr)
-        for attr in ("tier1", "tier2", "tier3")
+    status_of = {
+        mn: det["status_rank"]
+        for group in groups.values()
+        for mn, det in group["details"].items()
     }
 
-    def provider_index(tier: str | None, provider: str) -> int:
-        order = orders[_tier_alias_attr(tier)]
-        try:
-            return order.index(provider)
-        except ValueError:
-            return len(order)
-
+    # Best copy of every other variant in the same tier, in rank order
+    # (score first, provider preference as the tiebreak).
     same_tier_names: dict[str, list[str]] = {}
     for subject_key, subject in groups.items():
         tier = subject["tier"]
-        same_tier: list[tuple[tuple, str]] = []
-        for other_key, other in groups.items():
-            if other_key == subject_key:
-                continue
-            if tier and other["tier"] == tier:
-                best = other["model_names"][0]
-                det = other["details"][best]
-                same_tier.append((
-                    (
-                        provider_index(other["tier"], det["provider"]),
-                        -other["composite"],
-                        det["status_rank"],
-                        -det["availability"],
-                        best,
-                    ),
-                    best,
-                ))
-        same_tier.sort(key=lambda e: e[0])
-        same_tier_names[subject_key] = [mn for _, mn in same_tier]
+        best_copies = [
+            other["model_names"][0]
+            for other_key, other in groups.items()
+            if other_key != subject_key and tier and other["tier"] == tier
+        ]
+        same_tier_names[subject_key] = sorted(
+            best_copies, key=lambda mn: ranks[mn]
+        )
 
     models_data = storage.load_models_data(config)
     from model_manager.domain.models import normalize_variant_key
 
     raw: list[dict[str, list[str]]] = []
+    notes: dict[str, list[str]] = {}
+    # model_name -> user target string, so a post-sanitize drop can be named.
+    user_origin: dict[str, dict[str, str]] = {}
+
+    def note(subject: str, message: str) -> None:
+        bucket = notes.setdefault(subject, [])
+        if message not in bucket:
+            bucket.append(message)
+
     for subject_key, subject in groups.items():
         tier_names = same_tier_names[subject_key]
         user_fbs = subject.get("user_fallbacks") or []
 
         for subject_name in subject["model_names"]:
-            other_same = [mn for mn in subject["model_names"] if mn != subject_name]
+            # Same variant on another provider is the cheapest hop, but a
+            # Dead sibling is a guaranteed timeout.
+            other_same = [
+                mn for mn in subject["model_names"]
+                if mn != subject_name and status_of.get(mn) not in DEAD_RANKS
+            ]
 
             if user_fbs:
-                # User entries first (no rank filtering), then auto tail.
+                # Healthy user picks lead in user order. Dead picks the user
+                # named are kept but parked after the auto tail, in user order.
                 user_part: list[str] = list(other_same)
+                dead_part: list[str] = []
+                origin = user_origin.setdefault(subject_name, {})
                 for fb_target in user_fbs:
                     norm_target = normalize_variant_key(fb_target, models_data)
                     target_group = groups.get(norm_target)
@@ -497,42 +524,135 @@ def build_fallbacks(config: AppConfig, limit: int = 5) -> list[dict[str, list[st
                             "providers; skipping",
                             fb_target, subject_key,
                         )
+                        note(
+                            subject_name,
+                            f"user fallback {fb_target!r} skipped: no servable "
+                            "providers (unknown variant, excluded from "
+                            "LiteLLM, or blocked)",
+                        )
                         continue
                     details = target_group.get("details", {})
-                    kept = 0
+                    live_copies: list[str] = []
+                    dead_copies: list[str] = []
                     for mn in target_group["model_names"]:
-                        if details.get(mn, {}).get("status_rank") in UNHEALTHY_RANKS:
+                        if mn == subject_name or mn not in valid:
                             continue
-                        if mn != subject_name and mn not in user_part and mn in valid:
-                            user_part.append(mn)
-                            kept += 1
-                    if kept == 0:
+                        if mn in user_part or mn in dead_part:
+                            continue
+                        if details.get(mn, {}).get("status_rank") in DEAD_RANKS:
+                            dead_copies.append(mn)
+                        else:
+                            live_copies.append(mn)
+                    # A target with any live copy is live; only targets that
+                    # are Dead everywhere get parked at the end of the chain.
+                    if live_copies:
+                        user_part.extend(live_copies)
+                        for mn in live_copies:
+                            origin[mn] = fb_target
+                    elif dead_copies:
+                        dead_part.extend(dead_copies)
                         log.warning(
-                            "User fallback target %r for %r has no healthy "
-                            "provider copies (all Weak/Dead); skipping",
+                            "User fallback target %r for %r is Dead on every "
+                            "provider; appending at the end of the chain",
+                            fb_target, subject_key,
+                        )
+                        note(
+                            subject_name,
+                            f"user fallback {fb_target!r} parked at the end: "
+                            "dead on every provider",
+                        )
+                    else:
+                        log.warning(
+                            "User fallback target %r for %r has no unserved "
+                            "provider copies; skipping",
                             fb_target, subject_key,
                         )
                 srank = ranks[subject_name]
                 auto_tail = [
                     n for n in tier_names
                     if n != subject_name and n in valid
+                    and status_of.get(n) not in DEAD_RANKS
                     and ranks[n] > srank and n not in user_part
                 ]
                 # User entries are never truncated; auto fills the remainder.
                 room = max(0, limit - len(user_part))
-                fallback_list = user_part + auto_tail[:room]
+                fallback_list = user_part + auto_tail[:room] + dead_part
             else:
                 ordered = other_same + list(tier_names)
                 srank = ranks[subject_name]
                 candidates = [
                     n for n in ordered
-                    if n != subject_name and n in valid and ranks[n] > srank
+                    if n != subject_name and n in valid
+                    and status_of.get(n) not in DEAD_RANKS
+                    and ranks[n] > srank
                 ]
                 fallback_list = candidates[:limit]
             if fallback_list:
                 raw.append({subject_name: fallback_list})
 
-    return sanitize_fallbacks(raw, valid)
+    built = sanitize_fallbacks(raw, valid)
+
+    # Sanitizing can still drop a user target (cycle back-edge, unregistered
+    # name). Never let that happen silently: name it in the chain comment.
+    kept = {next(iter(m)): list(m.values())[0] for m in built}
+    for subject_name, origins in user_origin.items():
+        kept_names = set(kept.get(subject_name, []))
+        for mn, fb_target in origins.items():
+            if mn not in kept_names:
+                note(
+                    subject_name,
+                    f"user fallback {fb_target!r} dropped {mn!r}: would close "
+                    "a cycle or is not in the generated model_list",
+                )
+
+    return built, {s: msgs for s, msgs in notes.items() if msgs}
+
+
+def dump_fallbacks_with_notes(
+    built: list[dict[str, list[str]]],
+    notes: dict[str, list[str]],
+) -> str:
+    """Serialize ``fallbacks`` with end-of-chain comments for user picks.
+
+    Notes are appended as YAML comments after the subject's last target, so
+    nothing the user configured disappears without an explanation. Subjects
+    left with no chain at all get an empty list entry carrying the comment.
+    Comments are ignored by every YAML parser, LiteLLM included.
+    """
+    entries = [dict(m) for m in built]
+    present = {next(iter(entry)) for entry in entries}
+    for subject, messages in notes.items():
+        if messages and subject not in present:
+            entries.append({subject: []})
+
+    text = dump_litellm_yaml({"fallbacks": entries})
+    if not notes:
+        return text
+
+    lines = text.splitlines()
+    header_rows = [i for i, line in enumerate(lines) if line.startswith("- ")]
+    if len(header_rows) != len(entries):
+        # Unexpected layout: ship valid YAML rather than risk a corrupt file.
+        return text
+
+    inserts: dict[int, list[str]] = {}
+    for pos, entry in enumerate(entries):
+        messages = notes.get(next(iter(entry))) or []
+        if not messages:
+            continue
+        end = (
+            header_rows[pos + 1] - 1
+            if pos + 1 < len(header_rows)
+            else len(lines) - 1
+        )
+        inserts.setdefault(end, []).extend(f"  # {msg}" for msg in messages)
+
+    out: list[str] = []
+    for i, line in enumerate(lines):
+        out.append(line)
+        if i in inserts:
+            out.extend(inserts[i])
+    return "\n".join(out) + "\n"
 
 
 def generate_fallbacks_yaml(
@@ -548,10 +668,14 @@ def generate_fallbacks_yaml(
     unregistered name, or malformed entry raises RuntimeError instead of
     shipping YAML LiteLLM would drop.
     """
-    built = build_fallbacks(config, limit=limit)
+    built, notes = build_fallbacks_with_notes(config, limit=limit)
     assert_valid_fallbacks(built, collect_valid_model_names(config))
 
-    yaml_doc = dump_litellm_yaml({"fallbacks": built})
+    yaml_doc = (
+        dump_fallbacks_with_notes(built, notes)
+        if notes
+        else dump_litellm_yaml({"fallbacks": built})
+    )
 
     if dry_run:
         return yaml_doc

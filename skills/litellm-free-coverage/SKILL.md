@@ -24,10 +24,12 @@ Escalate only when the question needs fresher data — live calls cost time and 
 1. `models list` — library contents, variants, tags.
 2. `scores list --selected-models` — benchmark standing of mapped models.
 3. Tier tags + `aliases resolve <id>` — where things sit, what aliases point at.
-4. Scan summaries: `*_scan.json`, `litellm_scan.json`, `model_blocks.json` — health and blocks.
+4. Scan summaries: `model_scan.json`, `*_scan.json`, `litellm_scan.json`,
+   `model_blocks.json` — health and blocks.
 5. Generated YAMLs + merged `router_settings` — what is actually served.
-6. Live calls last, and only with explicit approval: `providers fetch-all`, scans,
-   `litellm generate all` (always `--dry-run` first), `litellm scan`.
+6. Live calls last, and only with explicit approval: `models scan`,
+   `providers fetch-all`, scans, `litellm generate all` (always `--dry-run`
+   first), `litellm scan`.
 
 File-level detail lives in `references/data-map.md`; command flags in
 `references/command-cheatsheet.md`.

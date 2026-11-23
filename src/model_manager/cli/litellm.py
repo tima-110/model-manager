@@ -191,8 +191,11 @@ def generate_fallbacks(
     ``generate config`` would include emits a ``fallbacks`` map keyed on each
     provider's full model_name. User-defined variant fallbacks (``models
     fallback ...``) lead each chain in user order; remaining slots fill with
-    the same model on other providers (active first, dead last) followed by
-    same-tier models ordered by composite score.
+    the same model on other live providers followed by same-tier models
+    ordered by composite score. Targets that are Dead on every provider are
+    parked at the end of the chain, after the capped auto tail. User targets
+    that cannot be served as written are never dropped silently: each leaves
+    a ``# user fallback ...`` comment at the end of that chain.
     """
     from model_manager.domain import fallbacks
 
