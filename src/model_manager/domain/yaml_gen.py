@@ -8,15 +8,7 @@ from typing import Any
 import yaml
 
 from model_manager.config import AppConfig, ProviderConfig
-from model_manager.domain.models import LIMIT_FIELDS
-
-SCAN_FILES: dict[str, str] = {
-    "nvidia": "nvidia_scan.json",
-    "gemini": "gemini_scan.json",
-    "ollama": "ollama_scan.json",
-    "openrouter": "openrouter_scan.json",
-    "huggingface": "huggingface_scan.json",
-}
+from model_manager.domain.models import LIMIT_FIELDS, iter_provider_ids
 
 
 class _ColonSafeDumper(yaml.SafeDumper):
@@ -57,39 +49,14 @@ def _load_json(path: Path) -> dict:
         return {}
 
 
-def _load_scan_results(config: AppConfig, provider: str) -> dict[str, str]:
-    """Load scan results for *provider* and return a dict of provider_id → assessment."""
-    scan_file = config.data_dir / SCAN_FILES.get(provider, f"{provider}_scan.json")
-    data = _load_json(scan_file)
-    models = data.get("models", {})
-    assessments: dict[str, str] = {}
-    for pid, info in models.items():
-        if isinstance(info, dict):
-            summary = info.get("summary", {}) or {}
-            assessments[pid] = summary.get("assessment", "unknown").lower()
-        else:
-            assessments[pid] = "unknown"
-    return assessments
-
-
-# Keys inside a provider_ids map that are metadata, not provider IDs.
-# (Written there by models.set_provider_mapping / update_variant_limits;
-# see domain/models.py.) They must never be treated as model IDs.
-_PROVIDER_MAP_META_KEYS = frozenset({"include_in_litellm", "limits"})
-
-
+# Keys inside a provider_ids map that are metadata, not provider IDs live in
+# domain/models.py (PROVIDER_MAP_META_KEYS); _iter_provider_ids stays here as a
+# thin shim because fallbacks/model_group_aliases import it from this module.
 def _iter_provider_ids(
     provider_ids: dict[str, Any] | list[str],
 ) -> list[str]:
-    """Yield individual provider_id strings regardless of container type.
-
-    Metadata flags stored alongside the IDs (e.g. ``include_in_litellm``)
-    are skipped so they can never leak into generated ``model_name``\\ s
-    as phantom models like ``gemini/include_in_litellm``.
-    """
-    if isinstance(provider_ids, list):
-        return [pid for pid in provider_ids if pid not in _PROVIDER_MAP_META_KEYS]
-    return [pid for pid in provider_ids.keys() if pid not in _PROVIDER_MAP_META_KEYS]
+    """Yield individual provider_id strings regardless of container type."""
+    return iter_provider_ids(provider_ids)
 
 
 def _derive_model_name(litellm_prefix: str, provider_id: str) -> str:
@@ -285,6 +252,15 @@ def generate_provider_yaml(
             # provider key may be lowercased in models.json
             provider_ids_map = prov_map.get(provider) or prov_map.get(provider.capitalize())
             if not provider_ids_map:
+                continue
+
+            # Provider-level exclusion wins over the variant flag: a map
+            # carrying include_in_litellm=False is never emitted. Mirrors
+            # fallbacks/tags/aliases/radar, which all honor this sentinel.
+            if (
+                isinstance(provider_ids_map, dict)
+                and provider_ids_map.get("include_in_litellm") is False
+            ):
                 continue
 
             for pid in _iter_provider_ids(provider_ids_map):

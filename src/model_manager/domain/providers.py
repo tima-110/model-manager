@@ -16,7 +16,7 @@ from model_manager.config import (
     get_gemini_models_path,
     get_huggingface_models_path,
 )
-from model_manager.domain import auth, discovery, storage
+from model_manager.domain import auth, discovery, models
 
 @dataclass
 class Provider:
@@ -152,6 +152,53 @@ def assess_scan_results(results: List["discovery.PingResult"]) -> str:
     return "Weak"
 
 
+def _scan_override(config: AppConfig, provider: "Provider", field: str) -> Any:
+    """Read a scan-behavior override from ``[providers.<name>]``, if present."""
+    section = config.providers.get(provider.name.lower(), {})
+    if isinstance(section, dict):
+        return section.get(field)
+    return getattr(section, field, None)
+
+
+def resolve_scan_params(config: AppConfig, provider: "Provider") -> tuple[int, int, int]:
+    """Resolve (concurrency, delay_between_models_ms, cycle_delay_sec).
+
+    Config overrides win; per-provider defaults fill the gaps.
+    """
+    concurrency = _scan_override(config, provider, "scan_concurrency")
+    if concurrency is None:
+        concurrency = provider.scan_concurrency
+    delay = _scan_override(config, provider, "scan_delay_between_models_ms")
+    if delay is None:
+        delay = provider.scan_delay_between_models_ms
+    cycle_delay = _scan_override(config, provider, "cycle_delay_sec")
+    if cycle_delay is None:
+        cycle_delay = provider.cycle_delay_sec if provider.cycle_delay_sec is not None else config.scan_frequency
+    return int(concurrency), int(delay), int(cycle_delay)
+
+
+def summarize_history(
+    history: Dict[str, List["discovery.PingResult"]],
+) -> Dict[str, Dict[str, Any]]:
+    """Compute availability, average latency, and assessment per model.
+
+    ``unsupported`` responses are excluded from the availability ratio (they
+    say nothing about reachability) but still count for the assessment.
+    """
+    summaries: Dict[str, Dict[str, Any]] = {}
+    for mid, results in history.items():
+        relevant = [r for r in results if r.status != "unsupported"]
+        successes = [r for r in relevant if r.status == "up"]
+        avail = len(successes) / len(relevant) if relevant else 0
+        avg_lat = sum(r.latency_ms for r in successes) / len(successes) if successes else 0
+        summaries[mid] = {
+            "availability": avail,
+            "avg_latency": avg_lat,
+            "assessment": assess_scan_results(results),
+        }
+    return summaries
+
+
 def scan_provider_models(
     provider: Provider,
     config: AppConfig,
@@ -204,24 +251,7 @@ def scan_provider_models(
     if not model_ids:
         return {"provider": provider.name, "cycles": 0, "scanned": 0, "assessments": {}, "debug_file": None}
 
-    def _tunable(field: str) -> Any:
-        # Provider config may be a ProviderConfig or a plain dict when the
-        # section is absent; either way, fall back to provider defaults.
-        section = config.providers.get(provider.name.lower(), {})
-        if isinstance(section, dict):
-            return section.get(field)
-        return getattr(section, field, None)
-
-    scan_concurrency = _tunable("scan_concurrency")
-    if scan_concurrency is None:
-        scan_concurrency = provider.scan_concurrency
-    scan_delay = _tunable("scan_delay_between_models_ms")
-    if scan_delay is None:
-        scan_delay = provider.scan_delay_between_models_ms
-    cycle_delay = _tunable("cycle_delay_sec")
-    if cycle_delay is None:
-        cycle_delay = provider.cycle_delay_sec if provider.cycle_delay_sec is not None else config.scan_frequency
-
+    scan_concurrency, scan_delay, cycle_delay = resolve_scan_params(config, provider)
     max_cycles = max_scans if max_scans is not None else config.scan_count
 
     history: Dict[str, List["discovery.PingResult"]] = {mid: [] for mid in model_ids}
@@ -257,24 +287,20 @@ def scan_provider_models(
         time.sleep(cycle_delay)
 
     timestamp = datetime.now(timezone.utc).isoformat()
+    summaries = summarize_history(history)
     final_results_data: Dict[str, Any] = {
         "metadata": {"provider": provider.name, "cycles": cycle_count, "timestamp": timestamp},
-        "models": {},
+        "models": {
+            mid: {
+                "history": [vars(r) for r in history[mid]],
+                "summary": summaries[mid],
+            }
+            for mid in model_ids
+        },
     }
-    assessments: Dict[str, str] = {}
-
-    for mid in model_ids:
-        m_hist = history[mid]
-        relevant = [r for r in m_hist if r.status != "unsupported"]
-        successes = [r for r in relevant if r.status == "up"]
-        avail = len(successes) / len(relevant) if relevant else 0
-        avg_lat = sum(r.latency_ms for r in successes) / len(successes) if successes else 0
-        label = assess_scan_results(m_hist)
-        assessments[mid] = label
-        final_results_data["models"][mid] = {
-            "history": [vars(r) for r in m_hist],
-            "summary": {"availability": avail, "avg_latency": avg_lat, "assessment": label},
-        }
+    assessments: Dict[str, str] = {
+        mid: summaries[mid]["assessment"] for mid in model_ids
+    }
 
     debug_file: str | None = None
     if debug and debug_logs:
@@ -287,24 +313,9 @@ def scan_provider_models(
         debug_path.write_text(json.dumps(debug_data, indent=2))
         debug_file = str(debug_path)
 
-    models_data = storage.load_models_data(config)
-    updated = False
-    for mid, scan_data in final_results_data["models"].items():
-        summary = scan_data["summary"]
-        for model_id, model_info in models_data.get("models", {}).items():
-            for variant_id, variant_info in model_info.get("variants", {}).items():
-                for prov, pids in variant_info.get("provider_ids", {}).items():
-                    if prov.lower() == provider.name.lower():
-                        if isinstance(pids, dict) and mid in pids:
-                            pids[mid].update({
-                                "availability": summary["availability"],
-                                "avg_latency": summary["avg_latency"],
-                                "assessment": summary["assessment"],
-                                "scan_timestamp": timestamp,
-                            })
-                            updated = True
-    if updated:
-        storage.save_models_data(config, models_data)
+    updated = models.update_scan_status(
+        config, provider.name, summaries, timestamp=timestamp
+    )
 
     discovery.save_scan_results(config, provider.name, final_results_data)
 

@@ -67,6 +67,14 @@ def _collect_transient_signals(cfg: AppConfig, litellm_rows: list[dict]) -> list
             label = ((info.get("summary") or {}).get("assessment") or "").strip()
             if label.lower() in ("dead", "ratelimited", "weak"):
                 rows.append({"target": f"{prov}/{pid}", "status": label, "source": "scan"})
+    from model_manager.domain import model_scan
+
+    model_scan_doc = model_scan.load_model_scan(cfg) or {}
+    for prov, block in (model_scan_doc.get("providers") or {}).items():
+        for pid, info in ((block or {}).get("models") or {}).items():
+            label = ((info.get("summary") or {}).get("assessment") or "").strip()
+            if label.lower() in ("dead", "ratelimited", "weak"):
+                rows.append({"target": f"{prov}/{pid}", "status": label, "source": "scan"})
     for rec in litellm_rows:
         status = str(rec.get("status", ""))
         name = str(rec.get("model", ""))

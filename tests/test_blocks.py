@@ -164,3 +164,32 @@ def test_ledger_updated_at_timestamp(tmp_path: Path):
     assert "meta" in raw_after
     assert "updated_at" in raw_after["meta"]
     assert blocks.blocked_set(cfg) == set()
+
+
+def test_limits_metadata_never_treated_as_model_id(tmp_path: Path):
+    """The ``limits`` sentinel inside a provider map must not become a target.
+
+    Regression: _mapped_pids used to skip only ``include_*`` keys, so
+    record_fetch_observations blocked a phantom ``<provider>/limits`` model
+    on every run (see the stale gemini/limits entries in the live ledger).
+    """
+    (tmp_path / "models.json").write_text(json.dumps({
+        "meta": {}, "models": {
+            "m": {"display_name": "M", "family": "x", "default_variant": "standard",
+                  "variants": {"standard": {
+                      "aa_slug": None,
+                      "provider_ids": {"nvidia": {
+                          "org/real": {},
+                          "limits": {"rpm": 5},
+                          "include_in_litellm": True,
+                      }},
+                      "include_in_litellm": True}}},
+        },
+    }))
+    cfg = _cfg(tmp_path)
+
+    blocks.record_fetch_observations(cfg, "NVIDIA", {"org/real"})
+
+    ledger = blocks.load_ledger(cfg)
+    assert ledger == {}
+    assert blocks._mapped_pids(cfg, "nvidia") == {"org/real"}

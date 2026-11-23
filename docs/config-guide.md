@@ -27,7 +27,8 @@ This document describes the configuration and data storage for `model-manager`.
 | `schedule.frequency` | String | `"daily"` | One of `daily`, `hourly`, `weekly`. |
 | `schedule.day` | String | `"monday"` | Day of week for `weekly` frequency (name or abbreviation). |
 | `schedule.time` | String | `"02:00"` | Firing time in `HH:MM` (daily/weekly; hourly uses the minute). |
-| `schedule.max_scans` | Integer | `2` | Scan cycles per provider per scheduled run. |
+| `schedule.max_scans` | Integer | `2` | Scan cycles per model per scheduled run. |
+| `schedule.full_provider_scan` | Boolean | `false` | Also run the per-cache `providers scan-all` sweep after the model-list scan (deep sweep; slow on large catalogs). |
 | `dashboard.enabled` | Boolean | `true` | Master toggle for dashboard artifact settings. |
 | `dashboard.out_dir` | Path | _(unset)_ | Directory for the HTML artifact (unset falls back to `data_dir`). |
 | `dashboard.out_file` | String | `"dashboard.html"` | File name for the HTML artifact (empty falls back to `dashboard.html`). |
@@ -50,11 +51,36 @@ Fetch and scan observations feed a persistent ledger in `data_dir/model_blocks.j
 - **User exclusions** (`include_in_litellm: false`) always win and never enter the ledger.
 - **Fetch-absence** (mapped ID no longer listed by the provider) blocks; reappearance releases. `models.json` mappings are never pruned.
 - **Provider scan assessments** in the block list (e.g. unauthorized, not_found, unsupported) block; healthy labels release; transient labels (`dead`, `ratelimited`, `unknown`) are tracked but never block.
+- **Model-list scan assessments** feed the same keys (`provider:<provider>/<pid>`), so a provider scan and a `models scan` are peers. Last observation wins; the ledger keeps the first `blocked_since` and the most recent `source`.
 - **LiteLLM probe results**: `up` releases; block-listed statuses/codes block; timeouts, 500s, `empty`, and rate limits are tracked but never block.
 - Inspect via `doctor` (blocked-models section, with billing issues flagged separately) and the dashboard's Availability Blocks section; the raw JSON holds `{blocked_since, reason, code, source}` per key.
 - **Fully-blocked provider**: when every mapped target of a provider is ledger-blocked, `generate` serves an intentionally empty `model_list: []` for that file (stale entries are *not* left behind). Empty is valid YAML and passes `config check`, so one sick provider can't veto a restart — the restart gate is config validity, not per-provider success.
 
 Tier ratios can be overridden per-invocation with `--t1-ratio` / `--t2-ratio` on `models tag tier`.
+
+### Model-List Scan (`model_scan.json`)
+
+`models scan` is the routine health scan: it probes only the provider IDs mapped in
+`models.json` that the provider still lists (mapped ∩ fetched), instead of every
+cached model. Mappings excluded from LiteLLM configs (variant-level or provider-level
+`include_in_litellm: false`) are skipped unless `--include-excluded` is passed.
+
+Results go to `data_dir/model_scan.json`, grouped per provider:
+
+```json
+{"metadata": {"timestamp": "...", "cycles": 2, "scanned": 47, "up": 44,
+              "empty": 0, "providers": ["nvidia", "gemini"]},
+ "providers": {"nvidia": {"models": {"<pid>": {"history": [], "summary": {}}}}}}
+```
+
+Each provider's assessments are folded into the availability ledger and scan status
+(`availability`, `avg_latency`, `assessment`, `scan_timestamp`) is written back into
+`models.json`, exactly as `providers scan` does. The per-provider files
+(`<provider>_scan.json`) are untouched and keep their full-cache contents, so
+`providers scan` remains the ad-hoc deep sweep.
+
+The scheduled pipeline runs the model-list scan (step 4) and only runs the full
+`providers scan-all` when `schedule.full_provider_scan = true`.
 
 ### Per-Provider Sections (`[providers.xxx]`)
 

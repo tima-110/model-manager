@@ -266,8 +266,12 @@ def test_execute_schedule_pipeline(tmp_path: Path):
          patch("model_manager.domain.providers.list_providers", return_value=fake_providers), \
          patch("model_manager.domain.providers.run_discovery_workflow") as mock_fetch, \
          patch(
-             "model_manager.domain.providers.scan_provider_models",
-             return_value={"scanned": 3, "cycles": 2},
+             "model_manager.domain.model_scan.resolve_targets",
+             return_value=({"nvidia": ["m1"]}, []),
+         ) as mock_resolve, \
+         patch(
+             "model_manager.domain.model_scan.run_model_scan",
+             return_value={"scanned": 1, "cycles": 2, "up": 1, "empty": 0},
          ) as mock_scan, \
          patch(
              "model_manager.domain.generate_all.run_generate_all",
@@ -314,10 +318,13 @@ def test_execute_schedule_pipeline(tmp_path: Path):
         assert any(s.startswith("tags: updated 2 variants") for s in res["steps"])
         assert mock_fetch.call_count == 2
         assert "providers fetch-all: completed for 2/2 providers" in res["steps"]
-        # scan honors the configured max_scans (default 2)
-        assert mock_scan.call_count == 2
-        assert mock_scan.call_args_list[0].kwargs["max_scans"] == 2
-        assert "providers scan-all: completed for 2/2 providers" in res["steps"]
+        # scan honors the configured max_scans (default 2) and is scoped to
+        # the models mapped in models.json
+        mock_resolve.assert_called_once()
+        assert mock_scan.call_count == 1
+        assert mock_scan.call_args.kwargs["max_scans"] == 2
+        assert "models scan: 1 models, 2 cycles" in res["steps"]
+        assert not any(s.startswith("providers scan-all") for s in res["steps"])
         mock_gen.assert_called_once()
         assert "litellm generate fallbacks: success" in res["steps"]
         assert any("litellm proxy scan" in s for s in res["steps"])
@@ -339,6 +346,28 @@ def test_execute_schedule_pipeline(tmp_path: Path):
         record = _json.loads(run_log.read_text().strip().split("\n")[-1])
         assert record["error_count"] == 0
         assert "scores fetch: success" in record["steps"]
+
+
+def test_execute_schedule_pipeline_full_provider_scan_opt_in(tmp_path: Path):
+    """schedule.full_provider_scan restores the per-cache deep sweep."""
+    cfg = AppConfig(
+        data_dir=tmp_path,
+        schedule=ScheduleConfig(enabled=True, full_provider_scan=True),
+    )
+    with _pipeline_mocks(tmp_path, [{"model": "m1", "status": "up", "code": "200"}]) as stack:
+        with patch(
+            "model_manager.domain.generate_all.run_generate_all",
+            return_value={"steps": ["generate fallbacks: success"], "errors": []},
+        ), patch(
+            "model_manager.domain.restart.request_restart",
+            return_value={"timestamp": "t"},
+        ):
+            res = schedule.execute_schedule_pipeline(cfg)
+
+        assert stack.model_scan.call_count == 1
+        assert stack.provider_scan.call_count == 1
+        assert "providers scan-all: completed for 1/1 providers" in res["steps"]
+        assert stack.model_scan.call_args.kwargs["max_scans"] == 2
 
 
 def test_execute_schedule_pipeline_fetch_error_continues(tmp_path: Path):
@@ -655,9 +684,17 @@ def _pipeline_mocks(tmp_path: Path, scan_records: list[dict], gen_side_effect=No
         "model_manager.domain.providers.list_providers", return_value=[_fake_provider("P")]
     ))
     stack.enter_context(patch("model_manager.domain.providers.run_discovery_workflow", return_value=[{"id": "x"}]))
-    stack.enter_context(patch(
+    stack.provider_scan = stack.enter_context(patch(
         "model_manager.domain.providers.scan_provider_models",
         return_value={"scanned": 1, "cycles": 1, "assessments": {}},
+    ))
+    stack.model_scan = stack.enter_context(patch(
+        "model_manager.domain.model_scan.run_model_scan",
+        return_value={"scanned": 1, "cycles": 1, "up": 1, "empty": 0},
+    ))
+    stack.enter_context(patch(
+        "model_manager.domain.model_scan.resolve_targets",
+        return_value=({"p": ["x"]}, []),
     ))
     stack.enter_context(patch("model_manager.domain.auth.get_secret", return_value="k"))
     stack.enter_context(patch("model_manager.domain.schedule._wait_for_proxy", return_value=True))

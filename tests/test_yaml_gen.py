@@ -407,6 +407,104 @@ class TestGenerateProviderYaml:
         assert "nvidia_nim/real-model" in model_names
         assert "nvidia_nim/include_in_litellm" not in model_names
 
+    def test_provider_level_exclusion_not_emitted(
+        self, tmp_path: Path, nvidia_output_config: ProviderConfig
+    ):
+        """A provider map marked include_in_litellm=False is never emitted."""
+        import json as _json
+
+        data_dir = tmp_path / "data"
+        data_dir.mkdir()
+        (data_dir / "models.json").write_text(_json.dumps({
+            "meta": {},
+            "models": {
+                "m": {
+                    "display_name": "M", "family": "x", "default_variant": "standard",
+                    "variants": {
+                        "standard": {
+                            "aa_slug": None,
+                            "provider_ids": {
+                                "nvidia": {
+                                    "org/excluded": {},
+                                    "include_in_litellm": False,
+                                },
+                            },
+                        },
+                        "included": {
+                            "aa_slug": None,
+                            "provider_ids": {"nvidia": {"org/kept": {}}},
+                        },
+                    },
+                },
+            },
+        }))
+        config = AppConfig(
+            data_dir=data_dir,
+            providers={"nvidia": nvidia_output_config},
+        )
+        result = yaml_gen.generate_provider_yaml(config, "nvidia", dry_run=True)
+        parsed = yaml.safe_load(result)
+        model_names = {e["model_name"] for e in parsed["model_list"]}
+        assert "nvidia_nim/kept" in model_names
+        assert "nvidia_nim/excluded" not in model_names
+
+    def test_provider_exclusion_is_provider_scoped(
+        self,
+        tmp_path: Path,
+        nvidia_output_config: ProviderConfig,
+        gemini_output_config: ProviderConfig,
+    ):
+        """Excluding a provider keeps the variant's other provider mappings."""
+        import json as _json
+
+        data_dir = tmp_path / "data"
+        data_dir.mkdir()
+        (data_dir / "models.json").write_text(_json.dumps({
+            "meta": {},
+            "models": {
+                "m": {
+                    "display_name": "M", "family": "x", "default_variant": "standard",
+                    "variants": {
+                        "standard": {
+                            "aa_slug": None,
+                            "provider_ids": {
+                                "nvidia": {
+                                    "org/shared": {},
+                                    "include_in_litellm": False,
+                                },
+                                "gemini": {"g-flash": {}},
+                            },
+                        },
+                        "nvidia-only": {
+                            "aa_slug": None,
+                            "provider_ids": {"nvidia": {"org/nv-only": {}}},
+                        },
+                    },
+                },
+            },
+        }))
+        config = AppConfig(
+            data_dir=data_dir,
+            providers={"nvidia": nvidia_output_config, "gemini": gemini_output_config},
+        )
+
+        nvidia_names = {
+            e["model_name"]
+            for e in yaml.safe_load(
+                yaml_gen.generate_provider_yaml(config, "nvidia", dry_run=True)
+            )["model_list"]
+        }
+        assert "nvidia_nim/nv-only" in nvidia_names
+        assert "nvidia_nim/shared" not in nvidia_names
+
+        gemini_names = {
+            e["model_name"]
+            for e in yaml.safe_load(
+                yaml_gen.generate_provider_yaml(config, "gemini", dry_run=True)
+            )["model_list"]
+        }
+        assert "gemini/g-flash" in gemini_names
+
 
 def _write_models(data_dir: Path, variants: dict) -> None:
     data_dir.mkdir(exist_ok=True)

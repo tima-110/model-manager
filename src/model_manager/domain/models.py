@@ -3,12 +3,106 @@ from __future__ import annotations
 
 import json
 import difflib
-from datetime import datetime
+from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from model_manager.config import AppConfig, get_raw_scores_path, get_free_models_path, get_nvidia_models_path, get_ollama_models_path, get_gemini_models_path, get_huggingface_models_path
 from model_manager.domain import storage
+
+# Keys stored inside a provider_ids map that are metadata, not model IDs.
+# Written there by set_provider_mapping / update_variant_limits.
+PROVIDER_MAP_META_KEYS = frozenset({"include_in_litellm", "limits"})
+
+
+@dataclass(frozen=True)
+class MappedTarget:
+    """One provider-mapped model ID from models.json.
+
+    ``include`` is False when the variant or the provider entry is excluded
+    from generated LiteLLM configs. The mapping still exists; it is just not
+    deployed, which is what scan target selection needs to know.
+    """
+
+    provider: str
+    pid: str
+    include: bool
+
+
+def iter_provider_ids(provider_ids: Any) -> list[str]:
+    """Return the model IDs held in a provider_ids value.
+
+    Accepts the legacy list shape and the current dict shape. Metadata
+    sentinels (``include_in_litellm``, ``limits``) are skipped so they can
+    never leak into generated model names or scan targets as phantom models.
+    """
+    if isinstance(provider_ids, dict):
+        return [pid for pid in provider_ids if pid not in PROVIDER_MAP_META_KEYS]
+    if isinstance(provider_ids, list):
+        return [pid for pid in provider_ids if pid not in PROVIDER_MAP_META_KEYS]
+    return []
+
+
+def iter_mapped_targets(models_data: dict) -> Iterator[MappedTarget]:
+    """Yield every (provider, provider_id) mapping with its inclusion flag.
+
+    Provider keys are lowercased so callers can match them against provider
+    adapter names. Duplicates across variants are preserved here; callers
+    that scan should dedupe (see ``domain.model_scan.resolve_targets``).
+    """
+    for model_info in (models_data.get("models") or {}).values():
+        for variant in (model_info.get("variants") or {}).values():
+            variant_included = variant.get("include_in_litellm") is not False
+            for provider, provider_ids in (variant.get("provider_ids") or {}).items():
+                provider_included = not (
+                    isinstance(provider_ids, dict)
+                    and provider_ids.get("include_in_litellm") is False
+                )
+                for pid in iter_provider_ids(provider_ids):
+                    yield MappedTarget(
+                        provider=str(provider).lower(),
+                        pid=pid,
+                        include=variant_included and provider_included,
+                    )
+
+
+def update_scan_status(
+    config: AppConfig,
+    provider: str,
+    summaries: dict[str, dict[str, Any]],
+    timestamp: str | None = None,
+) -> bool:
+    """Write scan summaries into matching provider_id entries in models.json.
+
+    ``summaries`` maps provider_id to ``{availability, avg_latency,
+    assessment}`` (see ``providers.summarize_history``). Only mapped IDs are
+    touched; unmapped ones are ignored. Returns True when anything changed.
+    """
+    if not summaries:
+        return False
+    models_data = storage.load_models_data(config)
+    ts = timestamp or datetime.now(timezone.utc).isoformat()
+    updated = False
+    for model_info in (models_data.get("models") or {}).values():
+        for variant_info in (model_info.get("variants") or {}).values():
+            for prov, pids in (variant_info.get("provider_ids") or {}).items():
+                if str(prov).lower() != provider.lower() or not isinstance(pids, dict):
+                    continue
+                for pid, summary in summaries.items():
+                    target = pids.get(pid)
+                    if isinstance(target, dict):
+                        target.update({
+                            "availability": summary["availability"],
+                            "avg_latency": summary["avg_latency"],
+                            "assessment": summary["assessment"],
+                            "scan_timestamp": ts,
+                        })
+                        updated = True
+    if updated:
+        storage.save_models_data(config, models_data)
+    return updated
+
 
 def list_models(config: AppConfig) -> list[str]:
     """Return a sorted list of all defined conceptual model IDs."""

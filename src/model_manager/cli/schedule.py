@@ -90,6 +90,10 @@ def schedule_status(
         table.add_row("Day", str(status_info["day"]))
     table.add_row("Time", str(status_info["time"]))
     table.add_row("Max Scans", str(status_info["max_scans"]))
+    table.add_row(
+        "Full Provider Scan",
+        "Yes" if status_info.get("full_provider_scan") else "No (model-list scan only)",
+    )
     table.add_row("Target OS", str(status_info["os"]))
     table.add_row("Service File Installed", "Yes" if status_info["service_installed"] else "No")
 

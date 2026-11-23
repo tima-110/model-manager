@@ -810,3 +810,149 @@ def models_discover(
         console.print("\n[dim]No additional suggested matches found in provider caches.[/dim]")
 
     console.print(f"\n[green]Discovery process complete.[/green]")
+
+
+@models_app.command("scan")
+def models_scan(
+    provider: list[str] | None = typer.Option(
+        None, "--provider", "-p",
+        help="Limit the scan to these providers (repeatable or comma-separated).",
+    ),
+    include_excluded: bool = typer.Option(
+        False, "--include-excluded",
+        help="Also scan models excluded from LiteLLM configs (variant or provider level).",
+    ),
+    filter_str: str | None = typer.Option(
+        None, "--filter", "-f",
+        help="Only scan provider IDs containing this substring.",
+    ),
+    max_scans: int | None = typer.Option(
+        None, "--max-scans",
+        help="Scan cycles per model (default: config scan_count).",
+    ),
+    dry_run: bool = typer.Option(
+        False, "--dry-run",
+        help="List resolved targets and exit without probing.",
+    ),
+    json_output: bool = typer.Option(
+        False, "--json",
+        help="Emit the scan document as JSON instead of tables.",
+    ),
+    debug: bool = typer.Option(
+        False, "--debug",
+        help="Log requests and responses to timestamped JSON files.",
+    ),
+    config: Path | None = typer.Option(
+        None, "--config", "-c",
+        help="Path to config TOML file.",
+    ),
+) -> None:
+    """Scan only the models mapped in models.json (mapped intersected with fetched).
+
+    Probes each mapped provider ID that the provider still lists, records
+    availability/latency into data_dir/model_scan.json, folds the results
+    into the shared availability ledger, and updates scan status in
+    models.json. Excluded mappings are skipped unless --include-excluded.
+    """
+    from model_manager.domain import model_scan
+    from .common import _assessment_color
+
+    cfg = load_config(config)
+
+    provider_names: list[str] = []
+    for raw in provider or []:
+        provider_names.extend(part.strip() for part in raw.split(",") if part.strip())
+
+    try:
+        targets, warnings = model_scan.resolve_targets(
+            cfg,
+            provider_names=provider_names,
+            include_excluded=include_excluded,
+            filter_str=filter_str,
+        )
+    except Exception as e:
+        console.print(f"[red]Error: {e}[/red]")
+        raise typer.Exit(1)
+
+    for warning in warnings:
+        console.print(f"[yellow]Warning: {warning}[/yellow]")
+
+    if not targets:
+        console.print(
+            "[yellow]Nothing to scan: no mapped models present in the provider caches.[/yellow]"
+        )
+        raise typer.Exit(1)
+
+    if dry_run:
+        table = Table(title="Model List Scan Targets")
+        table.add_column("Provider", style="cyan")
+        table.add_column("Models", justify="right")
+        for provider_key, pids in targets.items():
+            table.add_row(provider_key, str(len(pids)))
+        table.add_row("[bold]total[/bold]", f"[bold]{sum(len(p) for p in targets.values())}[/bold]")
+        console.print(table)
+        return
+
+    def on_provider_start(provider_name: str, count: int) -> None:
+        if not json_output:
+            console.print(f"\n[bold cyan]▶ {provider_name.lower()}[/bold cyan] [dim]({count} models)[/dim]")
+
+    def on_result(provider_name: str, pid: str, summary: dict) -> None:
+        if json_output:
+            return
+        label = str(summary["assessment"])
+        color = _assessment_color(label)
+        console.print(
+            f"  [{color}]{label:<12}[/{color}] {provider_name.lower()}/{pid}"
+            f"  [dim]{summary['availability']:.0%}  {summary['avg_latency']:.0f}ms[/dim]"
+        )
+
+    try:
+        summary = model_scan.run_model_scan(
+            cfg, targets,
+            max_scans=max_scans,
+            debug=debug,
+            on_provider_start=on_provider_start,
+            on_result=on_result,
+        )
+    except KeyboardInterrupt:
+        console.print("\n[yellow]Scan halted by user.[/yellow]")
+        return
+    except Exception as e:
+        console.print(f"[red]Error: {e}[/red]")
+        raise typer.Exit(1)
+
+    doc = summary["doc"]
+    if json_output:
+        console.print(json.dumps(doc, indent=2))
+        return
+
+    if debug and summary["path"]:
+        console.print(f"\n[dim]Debug logs saved by {summary['path']}[/dim]")
+
+    console.print("\n[bold]Model List Scan Summary[/bold]")
+    table = Table(show_header=True, header_style="bold magenta")
+    table.add_column("Provider", style="cyan")
+    table.add_column("Models", justify="right")
+    table.add_column("Up", justify="right")
+    table.add_column("Empty", justify="right")
+    table.add_column("Avg Latency", justify="right")
+    for provider_key, block in doc["providers"].items():
+        entries = block["models"].values()
+        models_count = len(block["models"])
+        up = sum(1 for e in entries if e["summary"]["availability"] > 0)
+        empty = sum(
+            1 for e in entries
+            if e["history"] and e["history"][-1].get("status") == "empty"
+        )
+        latencies = [e["summary"]["avg_latency"] for e in entries if e["summary"]["availability"] > 0]
+        avg_lat = sum(latencies) / len(latencies) if latencies else 0.0
+        table.add_row(
+            provider_key, str(models_count), str(up), str(empty),
+            f"{avg_lat:.0f}ms" if latencies else "N/A",
+        )
+    console.print(table)
+    console.print(
+        f"[dim]{summary['scanned']} models, {summary['cycles']} cycles, "
+        f"{summary['up']} up. Results saved to {summary['path']}[/dim]"
+    )

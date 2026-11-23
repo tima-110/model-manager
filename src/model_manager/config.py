@@ -43,6 +43,7 @@ class ScheduleConfig(BaseModel):
     day: str = "monday"
     time: str = "02:00"
     max_scans: int = 2
+    full_provider_scan: bool = False
 
 
 class BlockingConfig(BaseModel):

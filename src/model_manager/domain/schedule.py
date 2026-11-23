@@ -16,7 +16,16 @@ from model_manager.config import AppConfig, save_config
 from model_manager.dashboard import generate_dashboard
 from model_manager.radar import generate_radar
 from model_manager.domain import generate_all as gen_all_mod
-from model_manager.domain import blocks, git, prices as prices_mod, providers, restart, scores, tags
+from model_manager.domain import (
+    blocks,
+    git,
+    model_scan,
+    prices as prices_mod,
+    providers,
+    restart,
+    scores,
+    tags,
+)
 from model_manager.domain import service_env as service_env_mod
 
 SYSTEMD_SERVICE_NAME = "model-manager-schedule"
@@ -338,6 +347,7 @@ def get_schedule_status(config: AppConfig) -> dict[str, Any]:
         "day": config.schedule.day,
         "time": config.schedule.time,
         "max_scans": config.schedule.max_scans,
+        "full_provider_scan": config.schedule.full_provider_scan,
         "os": system_type,
         "service_installed": False,
     }
@@ -359,7 +369,9 @@ def execute_schedule_pipeline(config: AppConfig) -> dict[str, Any]:
     1. scores fetch
     2. scores sync
     3. providers fetch-all (absent mappings are ledger-blocked)
-    4. providers scan-all (up to ``config.schedule.max_scans`` cycles)
+    4. model-list scan (mapped ∩ fetched, up to ``config.schedule.max_scans``
+       cycles; full per-cache provider scanning is opt-in via
+       ``config.schedule.full_provider_scan``)
     5. tier tags (block-aware re-tag: fresh scores + fresh ledger, so
        stored tiers match what generation is about to emit)
     6. litellm generate all (provider configs, fallbacks, aliases,
@@ -379,8 +391,8 @@ def execute_schedule_pipeline(config: AppConfig) -> dict[str, Any]:
 
     The pre-generate proxy scan was intentionally removed: it tested the
     *old* deployment, while upstream health is already covered by fetch
-    and provider scans. Only the post-restart scan can validate what was
-    just deployed.
+    and the model-list scan. Only the post-restart scan can validate what
+    was just deployed.
 
     Every run appends a record to ``data_dir/schedule_runs.jsonl`` with its
     steps and errors. The restart-request file is left untouched: it is
@@ -428,25 +440,44 @@ def execute_schedule_pipeline(config: AppConfig) -> dict[str, Any]:
             results["errors"].append(f"providers fetch ({p.name}): {e}")
     results["steps"].append(f"providers fetch-all: completed for {fetch_success}/{len(all_providers)} providers")
 
-    # Step 4: providers scan-all (up to config.schedule.max_scans cycles)
+    # Step 4: model-list scan (mapped ∩ fetched). The weekly run only needs
+    # health for what it actually ships; probing every cached model is an
+    # ad-hoc deep sweep, opt-in via schedule.full_provider_scan.
     max_scans = config.schedule.max_scans
-    scan_success = 0
-    for p in all_providers:
-        try:
-            summary = providers.scan_provider_models(p, config, max_scans=max_scans)
-            scan_success += 1
+    try:
+        targets, scan_warnings = model_scan.resolve_targets(config)
+        for warning in scan_warnings:
+            results["steps"].append(f"models scan: {warning}")
+        model_scan_summary = model_scan.run_model_scan(
+            config, targets, max_scans=max_scans
+        )
+        results["steps"].append(
+            f"models scan: {model_scan_summary['scanned']} models, "
+            f"{model_scan_summary['cycles']} cycles"
+        )
+    except Exception as e:
+        results["errors"].append(f"models scan: {e}")
+
+    if config.schedule.full_provider_scan:
+        scan_success = 0
+        for p in all_providers:
             try:
-                blocks.record_assessment_observations(
-                    config, p.name, summary.get("assessments", {})
+                summary = providers.scan_provider_models(p, config, max_scans=max_scans)
+                scan_success += 1
+                try:
+                    blocks.record_assessment_observations(
+                        config, p.name, summary.get("assessments", {})
+                    )
+                except Exception:
+                    pass
+                results["steps"].append(
+                    f"providers scan ({p.name}): {summary['scanned']} models, {summary['cycles']} cycles"
                 )
-            except Exception:
-                pass
-            results["steps"].append(
-                f"providers scan ({p.name}): {summary['scanned']} models, {summary['cycles']} cycles"
-            )
-        except Exception as e:
-            results["errors"].append(f"providers scan ({p.name}): {e}")
-    results["steps"].append(f"providers scan-all: completed for {scan_success}/{len(all_providers)} providers")
+            except Exception as e:
+                results["errors"].append(f"providers scan ({p.name}): {e}")
+        results["steps"].append(
+            f"providers scan-all: completed for {scan_success}/{len(all_providers)} providers"
+        )
 
     # Step 5: tier tags (block-aware). Scores are fresh from Step 2 and the
     # ledger is fresh from Steps 3-4, so this is the only point where both

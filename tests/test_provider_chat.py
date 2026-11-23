@@ -161,6 +161,7 @@ def test_probe_model_still_uses_max_tokens_1(monkeypatch: pytest.MonkeyPatch):
     assert ping.status == "up"
     assert capture["data"]["max_tokens"] == 1
     assert capture["data"]["messages"] == [{"role": "user", "content": "hi"}]
+    assert capture["kwargs"]["timeout"] == discovery.PROBE_TIMEOUT_SEC == 180
 
 
 def test_chat_model_errors(monkeypatch: pytest.MonkeyPatch):

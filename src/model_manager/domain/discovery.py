@@ -469,8 +469,17 @@ def chat_model(
     )
 
 
-def probe_model(model_id: str, api_key: Optional[str], provider: str = "openrouter", debug: bool = False) -> PingResult:
-    """Check if a model is responsive and measure TTFB latency."""
+PROBE_TIMEOUT_SEC = 180
+
+
+def probe_model(
+    model_id: str,
+    api_key: Optional[str],
+    provider: str = "openrouter",
+    debug: bool = False,
+    timeout: float = PROBE_TIMEOUT_SEC,
+) -> PingResult:
+    """Check if a model is responsive and measure latency."""
     if not api_key:
         return PingResult(status="unauthorized", latency_ms=0, code="401", error="API key missing")
 
@@ -486,9 +495,9 @@ def probe_model(model_id: str, api_key: Optional[str], provider: str = "openrout
             headers=headers,
             method="POST"
         )
-        # We only care about TTFB (Time To First Byte), so we use a short timeout
-        # and read only a small amount of the response.
-        with urllib.request.urlopen(req, timeout=10) as response:
+        # Match litellm_scan's 180s timeout so non-streaming thinking models
+        # (e.g. Gemini Flash reasoning) don't time out falsely at 10s.
+        with urllib.request.urlopen(req, timeout=timeout) as response:
             latency = (time.perf_counter() - t0) * 1000
             code = str(response.getcode())
             status = STATUS_MAP.get(code, "down")

@@ -159,18 +159,18 @@ def record_observation(
 
 def _mapped_pids(config: AppConfig, provider: str) -> set[str]:
     """All provider IDs mapped in models.json for a provider (any case)."""
-    pids: set[str] = set()
+    from model_manager.domain.models import iter_mapped_targets
+
     try:
         models_data = storage.load_models_data(config)
     except Exception:
-        return pids
-    for model_info in models_data.get("models", {}).values():
-        for variant_info in model_info.get("variants", {}).values():
-            prov_map = variant_info.get("provider_ids", {}) or {}
-            pmap = prov_map.get(provider) or prov_map.get(provider.lower())
-            if isinstance(pmap, dict):
-                pids.update(k for k in pmap if not k.startswith("include_"))
-    return pids
+        return set()
+    wanted = provider.lower()
+    return {
+        target.pid
+        for target in iter_mapped_targets(models_data)
+        if target.provider == wanted
+    }
 
 
 def record_fetch_observations(
