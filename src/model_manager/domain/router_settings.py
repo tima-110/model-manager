@@ -126,11 +126,11 @@ def merge_aliases(
 
 def mirror_alias_fallbacks(
     merged_list: list[dict[str, list[str]]],
-    stub_aliases: dict[str, Any],
+    aliases: dict[str, Any],
 ) -> list[dict[str, list[str]]]:
-    """Append mirrored fallback entries for stub aliases.
+    """Append mirrored fallback entries for stub and generated aliases.
 
-    For each ``alias -> target`` in *stub_aliases*, when the alias has no
+    For each ``alias -> target`` in *aliases*, when the alias has no
     fallback entry of its own and the target does, append
     ``{alias: <target's chain>}`` verbatim. Hand-written entries win;
     aliases pointing at chainless targets are skipped. Mirrored chains
@@ -143,7 +143,7 @@ def mirror_alias_fallbacks(
         if subject is not None and subject not in by_subject:
             by_subject[subject] = item[subject]
     mirrored = list(merged_list)
-    for alias, target in stub_aliases.items():
+    for alias, target in aliases.items():
         if not isinstance(alias, str) or not isinstance(target, str):
             continue
         if alias in by_subject:
@@ -152,7 +152,7 @@ def mirror_alias_fallbacks(
         chain = by_subject.get(target)
         if not chain:
             log.warning(
-                "Stub alias %r points at %r with no fallback chain; skipping.",
+                "Alias %r points at %r with no fallback chain; skipping.",
                 alias, target,
             )
             continue
@@ -202,17 +202,24 @@ def build_merged_router_settings(
 
     # The valid set is derivable from models.json in both modes, so stale
     # files can never smuggle unregistered names into the merged output.
-    # Stub alias keys are added: mirrored alias subjects must validate.
+    # Merged alias keys are added: mirrored alias subjects must validate.
     # An empty registry means "cannot validate" -> skip name filtering.
     from model_manager.domain.fallbacks import collect_valid_model_names
 
-    raw_stub_aliases = merged_block.get("model_group_alias", {})
-    stub_alias_map = raw_stub_aliases if isinstance(raw_stub_aliases, dict) else {}
+    stub_aliases = merged_block.get("model_group_alias", {})
+    if stub_aliases is None:
+        stub_aliases = {}
+    if not isinstance(stub_aliases, dict):
+        raise RuntimeError(
+            f"'model_group_alias' in {stub_file} must be a mapping, "
+            f"got {type(stub_aliases).__name__}"
+        )
+    merged_aliases = merge_aliases(dict(stub_aliases), dict(generated_aliases))
 
     try:
         registry = collect_valid_model_names(config) or None
         valid_names: set[str] | None = (
-            (registry | set(stub_alias_map)) if registry is not None else None
+            (registry | set(merged_aliases)) if registry is not None else None
         )
     except Exception:
         valid_names = None
@@ -226,24 +233,15 @@ def build_merged_router_settings(
             f"got {type(stub_fallbacks).__name__}"
         )
     merged = merge_fallbacks(stub_fallbacks, generated_fallbacks)
-    # Stub aliases inherit their target's chain (hand entries win).
-    merged = mirror_alias_fallbacks(merged, stub_alias_map)
+    # Stub and generated aliases inherit their target's chain (hand entries win).
+    merged = mirror_alias_fallbacks(merged, merged_aliases)
     # Hand-managed stub entries can reintroduce cycles or reference names
     # outside model_list/aliases, which makes LiteLLM drop the block.
     # Sanitize the merged result (cycle back-edges removed, order kept).
     from model_manager.domain.fallbacks import sanitize_fallbacks
 
     merged_block["fallbacks"] = sanitize_fallbacks(merged, valid_names)
-
-    stub_aliases = merged_block.get("model_group_alias", {})
-    if stub_aliases is None:
-        stub_aliases = {}
-    if not isinstance(stub_aliases, dict):
-        raise RuntimeError(
-            f"'model_group_alias' in {stub_file} must be a mapping, "
-            f"got {type(stub_aliases).__name__}"
-        )
-    merged_block["model_group_alias"] = merge_aliases(dict(stub_aliases), dict(generated_aliases))
+    merged_block["model_group_alias"] = merged_aliases
 
     return {"router_settings": merged_block}
 

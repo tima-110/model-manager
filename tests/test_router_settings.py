@@ -284,3 +284,14 @@ def test_mirrored_alias_passes_generate_validation(tmp_path: Path):
     doc = yaml.safe_load(text)
     by_key = {next(iter(m)): list(m.values())[0] for m in doc["router_settings"]["fallbacks"]}
     assert by_key["alias-a"] == by_key["nvidia_nim/a-1"]
+
+
+def test_generated_tier_aliases_mirror_target_chain(tmp_path: Path):
+    cfg = _cfg(tmp_path)
+    _write_models(tmp_path)
+    _write_stub(tmp_path / "stub.yaml", {"model_group_alias": {}})
+    doc = rs.build_merged_router_settings(cfg)
+    by_key = {next(iter(m)): list(m.values())[0] for m in doc["router_settings"]["fallbacks"]}
+    assert doc["router_settings"]["model_group_alias"]["tier1"] == "nvidia_nim/a-1"
+    assert by_key["tier1"] == by_key["nvidia_nim/a-1"]
+    assert is_dag(doc["router_settings"]["fallbacks"])
