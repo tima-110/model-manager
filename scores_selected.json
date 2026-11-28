@@ -1,74 +1,94 @@
 {
   "models": {
-    "deepseek-v4-pro-high": {
+    "deepseek-v4/pro-high": {
       "name": "deepseek-v4",
+      "slug": "pro-high",
+      "provider": "AA+BL",
       "scores": {
-        "intelligence": 49.8,
-        "coding": 43.2,
-        "math": null,
+        "AA": 49.8
+      },
+      "normalized_scores": {
+        "AA": 0.9162303664921465
+      },
+      "composite": 0.9162303664921465,
+      "performance": {
         "ttft": 1.173,
         "tps": 53.457
       }
     },
-    "deepseek-v4-flash-high": {
+    "deepseek-v4/flash-high": {
       "name": "deepseek-v4",
+      "slug": "flash-high",
+      "provider": "AA+BL",
       "scores": {
-        "intelligence": 46,
-        "coding": 39.8,
-        "math": null,
+        "AA": 46
+      },
+      "normalized_scores": {
+        "AA": 0.7172774869109949
+      },
+      "composite": 0.7172774869109949,
+      "performance": {
         "ttft": 0,
         "tps": 0
       }
     },
-    "deepseek-v4-pro-non-reasoning": {
+    "deepseek-v4/pro-non-reasoning": {
       "name": "deepseek-v4",
+      "slug": "pro-non-reasoning",
+      "provider": "AA+BL",
       "scores": {
-        "intelligence": 39.3,
-        "coding": 38.4,
-        "math": null,
+        "AA": 39.3
+      },
+      "normalized_scores": {
+        "AA": 0.36649214659685864
+      },
+      "composite": 0.36649214659685864,
+      "performance": {
         "ttft": 1.175,
         "tps": 53.314
       }
     },
-    "gemma-4-31b": {
+    "gemma-4-31b-it/standard": {
       "name": "gemma-4-31b-it",
+      "slug": "standard",
+      "provider": "AA+BL",
       "scores": {
-        "intelligence": 39.2,
-        "coding": 38.7,
-        "math": null,
-        "ttft": 0.998,
-        "tps": 35.324
-      }
-    },
-    "gemma-4-31b-non-reasoning": {
-      "name": "gemma-4-31b-it",
-      "scores": {
-        "intelligence": 32.3,
-        "coding": 33.9,
-        "math": null,
+        "AA": 32.3
+      },
+      "normalized_scores": {
+        "AA": 0.0
+      },
+      "composite": 0.0,
+      "performance": {
         "ttft": 0.601,
         "tps": 18.023
       }
     },
-    "glm-5-1": {
+    "glm-5.1/standard": {
       "name": "glm-5.1",
+      "slug": "standard",
+      "provider": "AA+BL",
       "scores": {
-        "intelligence": 51.4,
-        "coding": 43.4,
-        "math": null,
-        "ttft": 0.864,
-        "tps": 61.231
-      }
-    },
-    "glm-5-1-non-reasoning": {
-      "name": "glm-5.1",
-      "scores": {
-        "intelligence": 43.8,
-        "coding": 35.8,
-        "math": null,
+        "AA": 43.8
+      },
+      "normalized_scores": {
+        "AA": 0.6020942408376962
+      },
+      "composite": 0.6020942408376962,
+      "performance": {
         "ttft": 1.025,
         "tps": 48.73
       }
+    }
+  },
+  "normalization": {
+    "AA": {
+      "min": 32.3,
+      "max": 51.4
+    },
+    "BL": {
+      "min": null,
+      "max": null
     }
   }
 }

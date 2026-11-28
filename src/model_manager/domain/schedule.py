@@ -400,19 +400,18 @@ def execute_schedule_pipeline(config: AppConfig) -> dict[str, Any]:
     """
     results: dict[str, Any] = {"steps": [], "errors": []}
 
-    # Step 1: scores fetch
+    # Step 1: fetch every score provider independently, then sync last-good data.
     try:
-        api_key = scores.get_api_key()
-        if api_key:
-            raw_scores = scores.fetch_aa_data(api_key, config)
-            if raw_scores:
-                scores.process_aa_data(raw_scores, config)
-                scores.merge_agentic_scores(config, api_key)
-                results["steps"].append("scores fetch: success")
+        fetch_results = scores.fetch_selected_scores(config, "all")
+        for provider, fetch_result in fetch_results.items():
+            if fetch_result.get("success"):
+                results["steps"].append(
+                    f"scores fetch ({provider}): synced {fetch_result['count']} models"
+                )
             else:
-                results["errors"].append("scores fetch: failed to fetch AA data")
-        else:
-            results["errors"].append("scores fetch: ARTIFICIAL_ANALYSIS_API_KEY missing")
+                results["errors"].append(
+                    f"scores fetch ({provider}): {fetch_result.get('error', 'failed')}"
+                )
     except Exception as e:
         results["errors"].append(f"scores fetch: {e}")
 

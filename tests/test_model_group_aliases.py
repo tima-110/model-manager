@@ -92,6 +92,25 @@ def _library(tmp_path: Path) -> AppConfig:
     return cfg
 
 
+def test_dual_provider_normalized_composite_picks_alias(tmp_path: Path):
+    cfg = _cfg(tmp_path)
+    _write(tmp_path, {
+        # Raw mean 500.05, normalized composite 0.55.
+        "raw-a": _model("Raw A", _variant(
+            {"nvidia": {"org/raw-a": {"assessment": "Active"}}},
+            {"AA": 1000, "BL": 0.1}, tag="tier-1")),
+        # Raw mean 500.0, normalized composite 0.9995: must win the alias.
+        "normalized-b": _model("Normalized B", _variant(
+            {"nvidia": {"org/normalized-b": {"assessment": "Active"}}},
+            {"AA": 999, "BL": 1}, tag="tier-1")),
+        "anchor-low": _model("Anchor Low", _variant(
+            {"nvidia": {"org/anchor-low": {"assessment": "Active"}}},
+            {"AA": 0, "BL": 0}, tag="tier-3")),
+    })
+    result = model_group_aliases.build_alias_map(cfg)
+    assert result["tier1"] == "nvidia_nim/normalized-b"
+
+
 def test_nvidia_preferred_over_higher_composite(tmp_path: Path):
     cfg = _cfg(tmp_path)
     _write(tmp_path, {

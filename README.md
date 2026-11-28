@@ -5,7 +5,7 @@ A professional CLI tool for managing model performance rankings and identifier a
 ## Prerequisites
 - Python $\ge$ 3.12
 - `pipx` installed
-- An Artificial Analysis API Key
+- An Artificial Analysis API Key for AA scores (BenchLM's public export needs no key)
 
 ## Installation
 Install the tool in editable mode for development:
@@ -38,7 +38,7 @@ pipx install -e .
    ```bash
    model-manager models discover my-model
    ```
-5. **Auto-assign tier tags** relative to the library leader:
+5. **Auto-assign tier tags** relative to the normalized live-composite leader:
    ```bash
    model-manager models tag tier
    ```
@@ -90,7 +90,7 @@ Writes the default `config.toml` if none exists (never overwrites), verifies the
 | `models discover MODEL_ID` | Guided discovery and mapping of provider IDs to a conceptual model | `MODEL_ID` (required); `--provider/-p`, `--refresh`, `--yolo`, `--config` |
 | `models variant remove MODEL VARIANT` | Remove one variant (and its provider mappings) from a model; refuses the last variant | `MODEL`, `VARIANT` (required); `--config`, `--json` |
 | `models variant update MODEL VARIANT` | Include/exclude a variant (or one provider of a variant) from LiteLLM generation; set/clear rate limits | `MODEL`, `VARIANT` (required); `--litellm-disable`, `--litellm-enable`, `--litellm-disable-provider TEXT`, `--litellm-enable-provider TEXT`, `--rpm INT`, `--tpm INT`, `--rpd INT`, `--max-parallel INT`, `--weight FLOAT`, `--provider TEXT` (scope limits to one provider; omit for variant-wide), `--clear-limits`, `--config`, `--json` |
-| `models tag tier` | Auto-assign `tier-1/2/3` tags to scored variants relative to the library leader | `--dry-run`, `--t1-ratio`, `--t2-ratio`, `--config`, `--json` |
+| `models tag tier` | Auto-assign `tier-1/2/3` tags to scored variants relative to the normalized live-composite leader | `--dry-run`, `--t1-ratio`, `--t2-ratio`, `--config`, `--json` |
 | `models tag list` | List current tags per variant | `--config`, `--json` |
 | `models tag set MODEL VARIANT TAG` | Manually add a tag to a variant | `MODEL`, `VARIANT`, `TAG`; `--config`, `--json` |
 | `models tag remove MODEL VARIANT TAG` | Remove a tag from a variant | `MODEL`, `VARIANT`, `TAG`; `--config`, `--json` |
@@ -102,22 +102,26 @@ Writes the default `config.toml` if none exists (never overwrites), verifies the
 
 User-defined fallbacks pin the head of a variant's generated chain: `generate fallbacks` expands them first in user order (targets that are Dead on every provider are parked at the end of the chain), then appends the auto-generated tail, ordered by score. Nothing you configure disappears silently: any target that could not be served as written (blocked, excluded, unregistered, cycle-dropping) leaves a `# user fallback '...' ...` comment at the end of that chain in the generated YAML. Targets accept short form (`gemini-3.7` resolves via the target's `default_variant`) or full `model/variant`. Unknown targets, self-edges, and cycle-closing writes are rejected. Also reachable as `models variant fallback ...`.
 
-### `scores` — Manage Artificial Analysis score ingestion
+### `scores` — Manage AA and BenchLM score ingestion
 
 | Command | Description | Arguments / Flags |
 | :--- | :--- | :--- |
-| `scores fetch` | Fetch latest scores from Artificial Analysis (includes agentic index) | `--config` |
-| `scores sync` | Update model variants in `models.json` from the local score cache | `--config` |
-| `scores list` | List scores in a table | `--filter/-f`, `--refresh`, `--selected-models`, `--config`, `--json` |
+| `scores fetch` | Fetch latest scores from Artificial Analysis (AA) and BenchLM (BL) | `--provider/-p aa\|bl\|all` (default `all`), `--config` |
+| `scores sync` | Merge all cached provider scores into variants in `models.json` | `--config` |
+| `scores list` | List raw provider scores and normalized composites | `--provider/-p aa\|bl\|all`, `--filter/-f`, `--refresh`, `--selected-models`, `--config`, `--json` |
 
-`--selected-models` limits the list to models in `models.json` with an `aa_slug`. `--filter` matches name or slug. `--refresh` re-fetches from the API before listing.
+Bare `scores fetch` attempts **both** providers. AA needs `ARTIFICIAL_ANALYSIS_API_KEY`; BL downloads BenchLM's public `leaderboard.json` and manifest without a key. Each provider is validated and saved independently: a failure leaves the other provider's last-good data intact, but standalone `scores fetch` exits non-zero if any requested provider failed.
+
+BL stores only ranking-eligible **Supported** overall scores from the published leaderboard. Estimated rows remain only in the raw download and are skipped for scoring. BL provenance includes the dataset version, ranking mode, timestamps, checksum-validated raw export, and `Data from BenchLM.ai` attribution. See [BenchLM's data terms](https://benchlm.ai/data) (CC BY-NC 4.0 and separate commercial-use conditions).
+
+`--selected-models` joins variants through both `aa_slug` and `bl_slug`. `--filter` matches name or slug. `--refresh` fetches the selected provider(s) before listing and warns before falling back to cached data. Legacy score files are backed up with a unique `pre-provider-v2` filename before their first v2 write.
 
 ### `aliases` — Manage model identifier mappings
 
 | Command | Description | Arguments / Flags |
 | :--- | :--- | :--- |
 | `aliases resolve IDENTIFIER` | Resolve a provider ID or conceptual model ID to details and scores | `IDENTIFIER` (required); `--config` |
-| `aliases add MODEL` | Add/update a mapping; omit provider flags to create a skeleton model | `MODEL` (required); `--variant` (default `standard`), `--family`, `--display-name`, `--aa-slug`, `--provider`, `--provider-id`, `--config` |
+| `aliases add MODEL` | Add/update a mapping; omit provider flags to create a skeleton model | `MODEL` (required); `--variant` (default `standard`), `--family`, `--display-name`, `--aa-slug`, `--bl-slug`, `--provider`, `--provider-id`, `--config` |
 | `aliases discover PROVIDER IDS` | Suggest mappings for unmapped IDs (comma-separated) | `PROVIDER`, `IDS` (required); `--config` |
 | `aliases audit IDS` | Report mapping coverage for a comma-separated ID list | `IDS` (required); `--config` |
 
@@ -125,8 +129,8 @@ User-defined fallbacks pin the head of a variant's generated chain: `generate fa
 
 | Command | Description | Arguments / Flags |
 | :--- | :--- | :--- |
-| `advisor compare IDS` | Compare multiple models side-by-side (Intel/Coding/Agentic) | `IDS` comma-separated (required); `--config` |
-| `advisor best` | Find best mapped model for a metric | `--metric` (default `intelligence`; `intelligence`, `coding`, `agentic`), `--config` |
+| `advisor compare IDS` | Compare multiple models side-by-side (AA/BL/normalized composite) | `IDS` comma-separated (required); `--config` |
+| `advisor best` | Find best mapped model for a metric | `--metric aa\|bl\|composite` (default `composite`), `--config` |
 | `advisor gaps IDS` | Report mapping gaps for a comma-separated ID list | `IDS` (required); `--config` |
 
 ### `providers` — Manage supported model providers
@@ -191,7 +195,7 @@ Generates the HTML status dashboard. Opens it in a browser by default; `--no-ope
 model-manager radar [--out PATH] [--git-push | --no-git-push] [--no-open] [--config PATH]
 ```
 
-Generates a static, self-contained radar page (Intelligence-vs-Cost Pareto scatter, AA reference pinning, insight cards, evaluation matrix, YAML draft export) from local JSON files only — no network, no live proxy connection. Same flags as `dashboard`; configure defaults plus pre-pinned baselines under `[radar]` (`out_dir`, `out_file`, `git_enabled`, `git_branch`, `pinned_references`).
+Generates a static, self-contained radar page (selectable AA/BL/normalized-composite quality versus cost, AA reference pinning, insight cards, evaluation matrix, YAML draft export) from local JSON files only — no network, no live proxy connection. Same flags as `dashboard`; configure defaults plus pre-pinned AA baselines under `[radar]` (`out_dir`, `out_file`, `git_enabled`, `git_branch`, `pinned_references`).
 
 ### `prices` — Manage the local price library
 
@@ -235,15 +239,16 @@ Scheduled runs may fire without a login session (locked keychain), so `install` 
 
 ## Guided Discovery Workflow
 
-The `models discover` command provides an interactive, three-phase workflow to map providers to performance identities:
+The `models discover` command maps inference providers and benchmark identities:
 
-1. **Model Identification**: Search the AA dataset to find and assign the correct `aa_slug` for the model's default variant.
+1. **AA Identification**: Search the AA dataset and assign the correct `aa_slug` for the default variant.
 2. **Variant Definition**: Optionally define additional functional variants (e.g. "fast", "cheap") and associate them with specific AA slugs.
-3. **Provider Mapping**:
+3. **BL Identification**: Review Supported BenchLM suggestions with slug, name, creator, and score, then explicitly pick or skip a `bl_slug` for each unmapped variant. Multiple variants may share a BL identity when BenchLM does not distinguish host or quantization variants. `--yolo` skips BL suggestions rather than guessing an identity.
+4. **Provider Mapping**:
    - **Strong Matches**: Automatically identified via AA for variants with slugs.
-    - **Suggested Matches**: Fuzzy-matched from local provider caches (OpenRouter, NVIDIA, Ollama, Gemini, HuggingFace). Users can assign these to variants or skip them.
+   - **Suggested Matches**: Fuzzy-matched from local provider caches (OpenRouter, NVIDIA, Ollama, Gemini, HuggingFace). Users can assign these to variants or skip them.
 
-Scores (Intelligence, Coding, Agentic, plus TTFT/TPS where available) are snapshotted into the variant data during this process for fast local analysis. Useful flags: `--provider` to limit the search, `--refresh` to refresh provider caches and AA scores first, `--yolo` to accept all matches non-interactively.
+Variant snapshots contain `scores: {"AA": ..., "BL": ...}` plus separate `performance: {"ttft": ..., "tps": ...}` metadata. Useful flags: `--provider` to limit inference-provider search, `--refresh` to refresh provider caches and both score providers, and `--yolo` to accept non-BL matches non-interactively. `aliases add --bl-slug SLUG` is also available for explicit manual mappings.
 
 ## Model Mapping Architecture
 
@@ -257,7 +262,10 @@ ROOT (JSON Object)
     ├── default_variant: "standard"
     └── variants (Object)
         └── "variant-name" (e.g., "standard", "quantized-low")
-            ├── aa_slug: "gemma-4-31b-it"  <--- [ LINK TO model_scores.json ]
+            ├── aa_slug: "gemma-4-31b-it"  <--- [ AA LINK IN model_scores.json ]
+            ├── bl_slug: "gemma-4-31b"     <--- [ OPTIONAL BL LINK, separate namespace ]
+            ├── scores: { "AA": 4.4, "BL": 45.3 }
+            ├── performance: { "ttft": 1.11, "tps": 35.54 }
             ├── notes: "Official FP16 version"
             ├── fallbacks: ["other-model/standard", ...]  <--- [ USER-DEFINED chain head ]
             └── provider_ids (Object)
@@ -269,7 +277,7 @@ ROOT (JSON Object)
                     └── [ "nvidia/gemma-4-31b-it" ]
 ```
 
-This allows the system to perform a **reverse lookup**: it finds a provider ID in the tree and then "climbs up" to resolve the model's performance scores via the `aa_slug`.
+This allows the system to perform a **reverse lookup**: it finds a provider ID in the tree and then "climbs up" to resolve the model's AA and BL scores through their respective slugs. Provider slug namespaces are never merged implicitly.
 
 ## Artifact Publishing
 

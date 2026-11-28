@@ -132,7 +132,7 @@ def reference_sets_list(
         table.add_column("Model", style="cyan")
         table.add_column("Variant", style="magenta")
         table.add_column("AA Slug", style="green")
-        table.add_column("Scores (I, C, A)", style="yellow")
+        table.add_column("AA Score / TTFT / TPS", style="yellow")
 
         items = set_data.get("items", [])
         if not items:
@@ -145,15 +145,13 @@ def reference_sets_list(
 
                 score_str = "N/A"
                 if slug and slug in all_scores:
-                    s = all_scores[slug].get("scores", {})
-                    metrics = [
-                        ("I", s.get("intelligence")),
-                        ("C", s.get("coding")),
-                        ("A", s.get("agentic")),
-                    ]
-                    scores_list = [f"{label}: {val}" for label, val in metrics if val is not None]
-                    if scores_list:
-                        score_str = ", ".join(scores_list)
+                    entry = all_scores[slug]
+                    score = entry.get("score")
+                    performance = entry.get("performance") or {}
+                    score_str = (
+                        f"AA: {score if score is not None else 'N/A'}, "
+                        f"TTFT: {performance.get('ttft', 'N/A')}, TPS: {performance.get('tps', 'N/A')}"
+                    )
 
                 table.add_row(model, variant, slug, score_str)
 

@@ -40,6 +40,8 @@ def aliases_resolve(
             console.print(var_table)
             if var["aa_slug"]:
                 console.print(f"  [bold]AA Slug:[/bold] {var['aa_slug']}")
+            if var.get("bl_slug"):
+                console.print(f"  [bold]BL Slug:[/bold] {var['bl_slug']}")
         return
 
     result = aliases.resolve_id(identifier, cfg)
@@ -54,7 +56,8 @@ def aliases_resolve(
 
     table.add_row("Model", result["model"])
     table.add_row("Variant", result["variant"])
-    table.add_row("AA Slug", result["aa_slug"])
+    table.add_row("AA Slug", result.get("aa_slug") or "N/A")
+    table.add_row("BL Slug", result.get("bl_slug") or "N/A")
 
     console.print(table)
 
@@ -63,10 +66,12 @@ def aliases_resolve(
         score_table = Table(title="Scores")
         score_table.add_column("Metric", style="cyan")
         score_table.add_column("Value", style="green")
-        score_table.add_row("Intelligence", str(s.get("intelligence")))
-        score_table.add_row("Coding", str(s.get("coding")))
-        score_table.add_row("Agentic", str(s.get("agentic")))
+        score_table.add_row("AA", str(s.get("AA")))
+        score_table.add_row("BL", str(s.get("BL")))
         console.print(score_table)
+        performance = result["scores"].get("performance") or {}
+        if performance:
+            console.print(f"  TTFT: {performance.get('ttft', 'N/A')}s  TPS: {performance.get('tps', 'N/A')}")
     else:
         console.print("[yellow]No scores found for this AA slug.[/yellow]")
 
@@ -77,6 +82,7 @@ def aliases_add(
     family: str | None = None,
     display_name: str | None = None,
     aa_slug: str | None = None,
+    bl_slug: str | None = None,
     provider: str | None = None,
     provider_id: str | None = None,
     config: Path | None = typer.Option(None, "--config", "-c"),
@@ -86,7 +92,10 @@ def aliases_add(
     To create a skeleton model, omit the provider and provider_id.
     """
     cfg = load_config(config)
-    aliases.add_alias(cfg, model, provider, provider_id, variant, family, display_name, aa_slug)
+    aliases.add_alias(
+        cfg, model, provider, provider_id, variant, family, display_name,
+        aa_slug=aa_slug, bl_slug=bl_slug,
+    )
     if provider and provider_id:
         console.print(f"[green]Mapped {provider_id} to {model} ({variant})[/green]")
     else:

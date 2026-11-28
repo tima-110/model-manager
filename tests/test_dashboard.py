@@ -57,15 +57,15 @@ def test_dashboard_invalid_fallbacks_yaml(tmp_path: Path):
 def test_dashboard_renders_scores_table(tmp_path: Path):
     cfg = _empty_cfg(tmp_path)
     scores_path = cfg.data_dir / "model_scores.json"
-    scores_path.write_text('{"models": {"claude-3-5-sonnet": {"scores": {"intelligence": 90, "coding": 95, "agentic": 85}}}}')
+    scores_path.write_text('{"schema_version": 2, "providers": {"AA": {"models": {"claude-3-5-sonnet": {"score": 90, "performance": {}}}}, "BL": {"models": {"claude-bl": {"score": 85}}}}}')
     models_path = cfg.data_dir / "models.json"
-    models_path.write_text('{"models": {"anthropic/claude-3-5-sonnet": {"variants": {"standard": {"aa_slug": "claude-3-5-sonnet"}}}}}')
+    models_path.write_text('{"models": {"anthropic/claude-3-5-sonnet": {"variants": {"standard": {"aa_slug": "claude-3-5-sonnet", "bl_slug": "claude-bl"}}}}}')
     output = generate_dashboard(cfg)
     html = output.read_text()
     assert "Scores" in html
-    assert "Intelligence" in html
-    assert "Coding" in html
-    assert "Agentic" in html
+    assert ">AA " in html
+    assert ">BL " in html
+    assert "Composite" in html
     assert "sortTable" in html
 
 

@@ -21,8 +21,8 @@ This document describes the configuration and data storage for `model-manager`.
 | `litellm_router_settings_path` | Path | `/etc/litellm/litellm-router_settings.yaml` | Default output for `litellm generate router_settings`. |
 | `litellm_restart_request_path` | Path | `/etc/litellm/restart_requests.jsonl` | File monitored by LiteLLM service for restart requests. |
 | `litellm_cost_map_url` | String | `https://raw.githubusercontent.com/BerriAI/litellm/refs/heads/litellm_internal_staging/model_prices_and_context_window.json` | Source URL for the upstream cost map. |
-| `tags.tier1_min_ratio` | Float | `0.85` | Minimum composite score (as a fraction of the library leader) for Tier 1. |
-| `tags.tier2_min_ratio` | Float | `0.70` | Minimum composite score (as a fraction of the library leader) for Tier 2. |
+| `tags.tier1_min_ratio` | Float | `0.85` | Minimum normalized composite (as a fraction of the live leader) for Tier 1. |
+| `tags.tier2_min_ratio` | Float | `0.70` | Minimum normalized composite (as a fraction of the live leader) for Tier 2. |
 | `schedule.enabled` | Boolean | `false` | Set by `schedule install` / `schedule remove`; whether the background schedule is active. |
 | `schedule.frequency` | String | `"daily"` | One of `daily`, `hourly`, `weekly`. |
 | `schedule.day` | String | `"monday"` | Day of week for `weekly` frequency (name or abbreviation). |
@@ -162,22 +162,47 @@ provider_order = ["gemini", "nvidia", "openrouter"]
 The service consumes it via `EnvironmentFile=` and `schedule run --env-file`; interactive runs without `--env-file` keep using the keychain (explicit environment always wins over the file, keychain remains the fallback). Refresh after key changes with `auth update-env` (or re-run `schedule install`); `schedule remove` deletes the file.
 
 ## Data Storage
-The tool maintains ten primary JSON files in the `data_dir`, plus per-provider
+The tool maintains primary JSON files in the `data_dir`, plus per-provider
 scan results and generated LiteLLM artifacts (see below).
 
 ### 1. `model_scores.json`
-Contains the processed intelligence, coding, and agentic scores fetched from Artificial Analysis, plus speed metrics.
+Contains versioned, provider-bucketed scores. Provider slug namespaces are separate, so identical AA and BL strings cannot collide.
 
-**Schema:**
-- `meta`: Metadata about the sync (timestamp, source, total models).
-- `models`: A dictionary keyed by the **AA Slug**.
-    - `name`: Human-readable model name.
-    - `scores`: A dictionary of indices (`intelligence`, `coding`, `agentic`) and speed metrics (`ttft` in seconds, `tps` in tokens/second).
-    - `last_synced`: Timestamp of the last update.
+```json
+{
+  "schema_version": 2,
+  "providers": {
+    "AA": {
+      "meta": {"last_updated": "...", "source": "Artificial Analysis API v2"},
+      "models": {
+        "gemma-4-31b": {
+          "name": "Gemma 4 31B", "score": 4.4,
+          "performance": {"ttft": 1.11, "tps": 35.54},
+          "last_synced": "..."
+        }
+      }
+    },
+    "BL": {
+      "meta": {
+        "source": "https://benchlm.ai/data/leaderboard.json",
+        "data_version": "sha256:...", "ranking_mode": "bench-align-v5",
+        "attribution": "Data from BenchLM.ai"
+      },
+      "models": {
+        "gemma-4-31b": {
+          "name": "Gemma 4 31B", "creator": "Google", "score": 45.3,
+          "rank": 116, "evidence": "supported",
+          "ranking_mode": "bench-align-v5", "last_synced": "..."
+        }
+      }
+    }
+  }
+}
+```
 
-The `agentic` index is served by the AA language-models API (`artificial_analysis_agentic_index`)
-and merged in by `scores fetch` (`merge_agentic_scores`). Models without an API value keep
-their previously saved agentic score.
+AA `score` is the Artificial Analysis Intelligence Index; TTFT/TPS are performance metadata, not score dimensions. Legacy coding/agentic values are not carried into the active v2 document. BL `score` is BenchLM's published overall score for the stored `ranking_mode`, not a category score or a compatibility value from BenchLM `models.json`. Only ranking-eligible `supported` BL rows enter this file.
+
+Before the first v2 write, a legacy file is copied to a unique `model_scores.json.pre-provider-v2-<timestamp>.bak`. Writes are atomic and each provider bucket is merged independently. BL metadata retains the source URL, dataset/manifest versions, ranking mode, generation/source dates, attribution, license, and terms links. See [BenchLM data access and licensing](https://benchlm.ai/data).
 
 ### 2. `models.json`
 The mapping layer that translates provider-specific IDs into AA slugs.
@@ -189,8 +214,10 @@ The tool uses a hierarchical structure to handle model variants (e.g., quantized
     - `display_name`: Human-readable name.
     - `family`: The organization/creator (e.g., `google`, `meta`).
     - `variants`: A dictionary of variants (e.g., `standard`, `quantized-low`).
-        - `aa_slug`: The slug used to look up scores in `model_scores.json`.
-        - `scores`: (Optional) A snapshot of the AA scores (`intelligence`, `coding`, `agentic`, `ttft`, `tps`) at the time of allocation.
+        - `aa_slug`: Optional slug in the AA bucket of `model_scores.json`.
+        - `bl_slug`: Optional slug in the separate BL bucket, assigned explicitly through guided discovery or `aliases add --bl-slug`.
+        - `scores`: (Optional) Provider snapshot such as `{"AA": 4.4, "BL": 45.3}`. Missing providers are absent, not zero.
+        - `performance`: (Optional) AA performance snapshot such as `{"ttft": 1.11, "tps": 35.54}`; TTFT is seconds and TPS is tokens/second.
         - `tags`: (Optional) A list of tags. `models tag tier` manages `tier-1`/`tier-2`/`tier-3` tags here; other tags are preserved.
         - `include_in_litellm`: (Optional) Set to `false` to exclude the whole variant from `litellm generate config` (see `models variant update --litellm-disable/--litellm-enable`).
         - `limits`: (Optional) Rate/capacity limits for the variant, e.g. `{ "rpm": 10, "tpm": 500000 }`. Known fields: `rpm`, `tpm`, `rpd`, `max_parallel_requests` (positive integers) and `weight` (positive number). Applies to all providers of the variant unless a provider-entry `limits` overrides per field (see `models variant update --rpm/--tpm/--rpd/--max-parallel/--weight`).
@@ -203,19 +230,21 @@ The tool uses a hierarchical structure to handle model variants (e.g., quantized
     - `default_variant`: The fallback variant if no specific match is found.
 
 ### Auto-Tiering
-`models tag tier` automatically classifies every scored variant into `tier-1`, `tier-2`, or `tier-3`:
+`models tag tier` classifies scored variants into `tier-1`, `tier-2`, or `tier-3` using provider-normalized composites:
 
-1. Compute a **composite score** = average of the numeric values among `intelligence`, `coding`, and `agentic` (variants with none of these are skipped).
-2. Find the **leader**: the highest composite score in the library.
-3. Assign tiers relative to the leader:
-   - `tier-1`: composite ≥ `tier1_min_ratio` × leader (default `0.85`)
-   - `tier-2`: composite ≥ `tier2_min_ratio` × leader (default `0.70`)
-   - `tier-3`: everything else.
+1. Select the **live cohort**: scored, LiteLLM-included variants with at least one unblocked provider leg. `--all` deliberately selects every scored variant instead.
+2. For each provider independently, find its raw minimum and maximum within that cohort and compute `(raw - min) / (max - min)`. The non-degenerate top is `1.0` and bottom is `0.0`. A provider with only one covered variant or identical scores contributes a neutral `0.5`.
+3. Compute each variant's **composite** as the equal-weight mean of its available normalized provider values. Missing providers do not count as zero, and variants with no provider score are skipped.
+4. Find the highest live composite and assign `tier-1` at composite ≥ `tier1_min_ratio` × leader (default `0.85`), `tier-2` at ≥ `tier2_min_ratio` × leader (default `0.70`), and `tier-3` otherwise.
 
-Because tiers are relative to the current best model, classifications automatically track models as their scores improve over time. Only `tier-*` tags are rewritten; manually added tags are never touched.
+Blocked, excluded, or unservable variants therefore cannot pin the normalization anchors. Tier tags are stripped outside the live cohort; manual tags are preserved. Tier aliases and fallback ordering use the same live-cohort normalized view, and missing tiers retain their existing alias cascade. Normalized values are derived at calculation time, never persisted.
 
-### 3. `aa_raw_response.json`
-A direct dump of the Artificial Analysis API response. This is used for debugging and for recovering data if the processing logic changes.
+`models tag tier --dry-run --json` includes raw scores, per-provider normalized scores, composite values, and anchors. Dashboard/radar displays may normalize their own all-scored display population; those display values do not change tier anchors.
+
+On the first provider-schema `scores sync`, legacy variant snapshots are backed up to `models.json.pre-provider-v2-<timestamp>.bak` and rewritten as provider scores plus performance. After a successful BL refresh, a mapped BL identity that is absent or no longer Supported has only its BL snapshot removed on sync.
+
+### 3. `aa_raw_response.json`, `bl_raw_response.json`, and `bl_manifest.json`
+Raw AA and BenchLM responses for debugging and provenance. BL also retains its dataset manifest. The BL leaderboard is checksum-validated against the manifest before either raw file or processed state is replaced. The raw BL download may contain Estimated rows; only Supported rows enter `model_scores.json`.
 
 ### 4. `openrouter_free_models.json`
 A cache of free models discovered from the OpenRouter API, including their context length and architecture.
@@ -268,7 +297,7 @@ These files are produced by scan/generate commands rather than discovery:
 When `model-manager aliases resolve <id>` is called, the following logic is applied:
 1. **Explicit Search**: The system scans all variants in `models.json` for the provided ID.
 2. **Model Match**: If the ID matches a conceptual model key, the `default_variant` is used.
-3. **Score Lookup**: The resolved `aa_slug` is used to fetch the latest scores from `model_scores.json`.
+3. **Score Lookup**: `aa_slug` and `bl_slug` independently resolve the latest AA and BL records from their respective provider buckets in `model_scores.json`.
 
 ### Forward Resolution
 The tool also supports resolving a **Conceptual Model ID** instead of a provider ID. In this mode, the system:

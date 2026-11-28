@@ -83,6 +83,28 @@ def _library(tmp_path: Path) -> AppConfig:
     return cfg
 
 
+def test_dual_provider_normalized_composite_drives_fallback_order(tmp_path: Path):
+    cfg = _cfg(tmp_path)
+    _write(tmp_path, {
+        "raw-a": {"variants": {"standard": _variant(
+            {"nvidia": {"org/raw-a": {"assessment": "Active", "availability": 1.0}}},
+            {"AA": 1000, "BL": 0.1}, tag="tier-1")}},
+        "normalized-b": {"variants": {"standard": _variant(
+            {"nvidia": {"org/normalized-b": {"assessment": "Active", "availability": 1.0}}},
+            {"AA": 999, "BL": 1}, tag="tier-1")}},
+        "anchor-low": {"variants": {"standard": _variant(
+            {"nvidia": {"org/anchor-low": {"assessment": "Active", "availability": 1.0}}},
+            {"AA": 0, "BL": 0}, tag="tier-3")}},
+    })
+    groups = fallbacks._collect_variants(cfg)
+    raw_a = groups["raw-a/standard"]
+    normalized_b = groups["normalized-b/standard"]
+    assert (1000 + 0.1) / 2 > (999 + 1) / 2  # Raw averaging favors A.
+    assert normalized_b["composite"] > raw_a["composite"]  # Normalization favors B.
+    assert normalized_b["composite"] == 0.9995
+    assert raw_a["composite"] == 0.55
+
+
 def test_status_rank_order():
     assert fallbacks.status_rank("active") < fallbacks.status_rank("good")
     assert fallbacks.status_rank("good") < fallbacks.status_rank("ratelimited")

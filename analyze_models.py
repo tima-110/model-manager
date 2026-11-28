@@ -10,6 +10,7 @@ def load_json(filename):
 def main():
     aliases = load_json("model_aliases.json")
     scores = load_json("model_scores.json")
+    aa_models = scores.get("providers", {}).get("AA", {}).get("models", {})
     
     openrouter_data = load_json("openrouter_free_models.json")
     nvidia_data = load_json("nvidia_available_models.json")
@@ -35,15 +36,15 @@ def main():
             has_ollama = any(pid in ollama_ids for pid in provider_ids.get('ollama', []))
             
             if has_openrouter and has_nvidia and has_ollama:
-                # Check intelligence score
-                score_info = scores['models'].get(aa_slug)
+                # AA is the provider score; coding/agentic are no longer inputs.
+                score_info = aa_models.get(aa_slug)
                 if score_info:
-                    intelligence = score_info['scores'].get('intelligence')
-                    if intelligence and intelligence > 40:
+                    aa_score = score_info.get('score')
+                    if aa_score is not None and aa_score > 40:
                         results.append({
                             "model": display_name,
                             "variant": variant_name,
-                            "intelligence": intelligence,
+                            "aa_score": aa_score,
                             "aa_slug": aa_slug
                         })
     
@@ -51,10 +52,10 @@ def main():
         print("No models found matching all criteria.")
         return
         
-    print(f"{'Model':<30} | {'Variant':<15} | {'Intelligence':<12}")
+    print(f"{'Model':<30} | {'Variant':<15} | {'AA':<12}")
     print("-" * 60)
     for res in results:
-        print(f"{res['model']:<30} | {res['variant']:<15} | {res['intelligence']:<12}")
+        print(f"{res['model']:<30} | {res['variant']:<15} | {res['aa_score']:<12}")
 
 if __name__ == "__main__":
     main()

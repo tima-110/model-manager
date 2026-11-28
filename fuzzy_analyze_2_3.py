@@ -9,6 +9,7 @@ def load_json(filename):
 
 def main():
     scores = load_json("model_scores.json")
+    aa_models = scores.get("providers", {}).get("AA", {}).get("models", {})
     
     openrouter_data = load_json("openrouter_free_models.json")
     nvidia_data = load_json("nvidia_available_models.json")
@@ -20,9 +21,9 @@ def main():
     
     results = []
     
-    for slug, info in scores['models'].items():
-        intelligence = info['scores'].get('intelligence')
-        if intelligence is None or intelligence < 30:
+    for slug, info in aa_models.items():
+        aa_score = info.get('score')
+        if aa_score is None or aa_score < 30:
             continue
             
         slug_variants = [slug, slug.replace('-', '_')]
@@ -46,7 +47,7 @@ def main():
         if max_providers >= 2:
             results.append({
                 "model": info['name'],
-                "intelligence": intelligence,
+                "aa_score": aa_score,
                 "providers": best_match,
                 "count": max_providers
             })
@@ -55,14 +56,14 @@ def main():
         print("No models found matching the criteria.")
         return
         
-    # Sort by intelligence descending
-    results.sort(key=lambda x: x['intelligence'], reverse=True)
+    # Sort by aa_score descending
+    results.sort(key=lambda x: x['aa_score'], reverse=True)
     
-    print(f"{'Model':<40} | {'Intel':<6} | {'Providers'}")
+    print(f"{'Model':<40} | {'AA':<6} | {'Providers'}")
     print("-" * 80)
     for res in results:
         prov_str = ", ".join([f"{k}: {v}" for k, v in res['providers'].items()])
-        print(f"{res['model']:<40} | {res['intelligence']:<6} | {prov_str}")
+        print(f"{res['model']:<40} | {res['aa_score']:<6} | {prov_str}")
 
 if __name__ == "__main__":
     main()

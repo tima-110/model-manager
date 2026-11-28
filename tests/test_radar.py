@@ -130,7 +130,7 @@ def test_radar_aa_index_unrepresented_slugs(tmp_path: Path):
     data = collect_radar_data(cfg)
     index_rows = [r for r in data["models"] if r["tier"] == "AA_INDEX"]
     assert [r["model"] for r in index_rows] == ["lonely-slug"]
-    assert index_rows[0]["scores"]["intelligence"] == 50.0
+    assert index_rows[0]["scores"]["aa"] == 50.0
     assert index_rows[0]["provider_id"] == "lonely-slug"
 
 
@@ -139,7 +139,7 @@ def test_radar_catalog_carries_scores(tmp_path: Path):
     cfg = _cfg(tmp_path)
     data = collect_radar_data(cfg)
     entry = next(e for e in data["reference_catalog"] if e["slug"] == "baseline-o")
-    assert entry["scores"]["intelligence"] == 95.0
+    assert entry["scores"]["aa"] == 95.0
     assert "price_per_1m" in entry
 
 
@@ -148,7 +148,7 @@ def test_radar_scatter_has_axes(tmp_path: Path):
     cfg = _cfg(tmp_path)
     html = generate_radar(cfg).read_text()
     # Axis scaffolding is client-rendered JS: assert the helpers + titles exist.
-    for marker in ("niceTicks", "Blended Price ($/1M tokens", "Intelligence",
+    for marker in ("niceTicks", "Blended Price ($/1M tokens", "AA",
                    "fmtMoney", "rotate(-90", "no-price rail", "pinLevels",
                    "Pinned reference level"):
         assert marker in html, marker
@@ -185,8 +185,8 @@ def test_radar_table_sorting(tmp_path: Path):
     cfg = _cfg(tmp_path)
     html = generate_radar(cfg).read_text()
 
-    # Assert headers have data-sort attributes for Model, Status, Intelligence, Coding, Agentic
-    for col in ("model", "status", "intelligence", "coding", "agentic"):
+    # Assert provider and normalized-composite columns remain sortable.
+    for col in ("model", "status", "aa", "bl", "composite"):
         assert f'data-sort="{col}"' in html, col
 
     # Assert sorting JS state & functions exist

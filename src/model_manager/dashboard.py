@@ -22,7 +22,7 @@ from model_manager.config import (
     get_litellm_cost_overrides_path,
     get_litellm_cost_map_output_path,
 )
-from model_manager.domain import blocks, storage, scores
+from model_manager.domain import blocks, storage, scores, scoring
 
 
 def generate_dashboard(cfg: AppConfig, out_path: Path | None = None) -> Path:
@@ -119,7 +119,6 @@ def _collect_data(cfg: AppConfig) -> dict:
             tier_counts[tier if tier in tier_counts else "untagged"] += 1
 
             slug = v_info.get("aa_slug")
-            variant_scores = v_info.get("scores", {})
 
             provider_ids = v_info.get("provider_ids", {})
             for prov, pids in provider_ids.items():
@@ -134,11 +133,7 @@ def _collect_data(cfg: AppConfig) -> dict:
                     if pid.startswith("include_"):
                         continue
                     total_mappings += 1
-                    has_scores = bool(variant_scores and (
-                        variant_scores.get("intelligence") is not None or
-                        variant_scores.get("coding") is not None or
-                        variant_scores.get("agentic") is not None
-                    ))
+                    has_scores = bool(scoring.provider_scores(v_info))
                     if has_scores:
                         scored_mappings += 1
 
@@ -163,7 +158,7 @@ def _collect_data(cfg: AppConfig) -> dict:
                     })
 
     # --- Top scores list ---
-    score_rows = _build_score_rows(lib_models, all_scores)
+    score_rows = _build_score_rows(lib_models, all_scores, scores.list_provider_scores(cfg, "BL"))
 
     # --- Reference sets ---
     reference_sets = models_data.get("reference_sets", {})
@@ -407,30 +402,41 @@ def _count_mapped_for_provider(lib_models: dict, provider_label: str) -> int:
     return count
 
 
-def _build_score_rows(lib_models: dict, all_scores: dict) -> list[dict]:
-    """Build unified score entries for all variants with scores."""
+def _build_score_rows(lib_models: dict, all_scores: dict, bl_scores: dict | None = None) -> list[dict]:
+    """Build raw AA/BL and normalized composite entries for scored variants."""
+    raw_by_key = {}
+    variants = {}
+    for mid, model_info in lib_models.items():
+        for vid, variant_info in model_info.get("variants", {}).items():
+            key = f"{mid}/{vid}"
+            raw = scoring.provider_scores(variant_info)
+            slug = variant_info.get("aa_slug")
+            if "AA" not in raw and slug in all_scores:
+                score = scoring.numeric_score(all_scores[slug].get("score"))
+                if score is not None:
+                    raw["AA"] = score
+            raw_by_key[key] = raw
+            bl_slug = variant_info.get("bl_slug")
+            if "BL" not in raw and bl_scores and bl_slug in bl_scores:
+                bl_score = scoring.numeric_score(bl_scores[bl_slug].get("score"))
+                if bl_score is not None:
+                    raw["BL"] = bl_score
+            variants[key] = (mid, vid, variant_info)
+    normalized, _ = scoring.normalize_cohort(raw_by_key)
     entries = []
-    for mid, m_info in lib_models.items():
-        for vid, v_info in m_info.get("variants", {}).items():
-            slug = v_info.get("aa_slug")
-            if not slug or slug not in all_scores:
-                continue
-            s = all_scores[slug].get("scores", {})
-            intel = s.get("intelligence")
-            coding = s.get("coding")
-            agentic = s.get("agentic")
-            if intel is None and coding is None and agentic is None:
-                continue
-            entries.append({
-                "model": mid,
-                "variant": vid,
-                "tier": _variant_tier(v_info),
-                "intelligence": intel,
-                "coding": coding,
-                "agentic": agentic,
-            })
-    # Default sort by intelligence descending (falling back to 0)
-    entries.sort(key=lambda x: x["intelligence"] if x["intelligence"] is not None else -1, reverse=True)
+    for key, (mid, vid, variant_info) in variants.items():
+        view = normalized[key]
+        if not view["raw_scores"]:
+            continue
+        entries.append({
+            "model": mid,
+            "variant": vid,
+            "tier": _variant_tier(variant_info),
+            "AA": view["raw_scores"].get("AA"),
+            "BL": view["raw_scores"].get("BL"),
+            "composite": view["composite"],
+        })
+    entries.sort(key=lambda row: row["composite"] if row["composite"] is not None else -1, reverse=True)
     return entries
 
 
@@ -471,9 +477,9 @@ def _render_html(data: dict) -> str:
               <th onclick="sortTable(0)" style="cursor:pointer">Model &#x25C5;&#x25BF;</th>
               <th onclick="sortTable(1)" style="cursor:pointer">Variant &#x25C5;&#x25BF;</th>
               <th onclick="sortTable(2)" style="cursor:pointer">Tier &#x25C5;&#x25BF;</th>
-              <th onclick="sortTable(3, true)" style="cursor:pointer" style="text-align:right">Intelligence &#x25C5;&#x25BF;</th>
-              <th onclick="sortTable(4, true)" style="cursor:pointer" style="text-align:right">Coding &#x25C5;&#x25BF;</th>
-              <th onclick="sortTable(5, true)" style="cursor:pointer" style="text-align:right">Agentic &#x25C5;&#x25BF;</th>
+              <th onclick="sortTable(3, true)" style="cursor:pointer" style="text-align:right">AA &#x25C5;&#x25BF;</th>
+              <th onclick="sortTable(4, true)" style="cursor:pointer" style="text-align:right">BL &#x25C5;&#x25BF;</th>
+              <th onclick="sortTable(5, true)" style="cursor:pointer" style="text-align:right">Composite &#x25C5;&#x25BF;</th>
             </tr>
           </thead>
           <tbody>'''
@@ -482,10 +488,10 @@ def _render_html(data: dict) -> str:
             vr = html.escape(row["variant"])
             tier = row.get("tier", "")
             tier_cell = f'<span class="tier-badge {_tier_css_class(tier)}">{html.escape(tier)}</span>' if tier else "-"
-            intel = row["intelligence"] if row["intelligence"] is not None else "-"
-            coding = row["coding"] if row["coding"] is not None else "-"
-            agentic = f"{row['agentic']:.1f}" if isinstance(row["agentic"], (int, float)) else "-"
-            scores_table += f"<tr><td>{mn}</td><td>{vr}</td><td>{tier_cell}</td><td class='score-cell'>{intel}</td><td class='score-cell'>{coding}</td><td class='score-cell'>{agentic}</td></tr>"
+            aa = row["AA"] if row["AA"] is not None else "-"
+            bl = row["BL"] if row["BL"] is not None else "-"
+            composite = f"{row['composite']:.3f}" if row["composite"] is not None else "-"
+            scores_table += f"<tr><td>{mn}</td><td>{vr}</td><td>{tier_cell}</td><td class='score-cell'>{aa}</td><td class='score-cell'>{bl}</td><td class='score-cell'>{composite}</td></tr>"
         scores_table += "</tbody></table>"
     else:
         scores_table = '<div class="no-data">No score data available</div>'
@@ -556,19 +562,21 @@ def _render_html(data: dict) -> str:
                 variant = item.get("variant", "")
                 slug = item.get("aa_slug", "")
 
-                # Try to find scores for this slug in all_scores
-                intel_str = '<span class="muted">&mdash;</span>'
-                coding_str = '<span class="muted">&mdash;</span>'
-                agentic_str = '<span class="muted">&mdash;</span>'
+                # Reference sets are AA-scoped; performance is not a score dimension.
+                aa_str = '<span class="muted">&mdash;</span>'
+                ttft_str = '<span class="muted">&mdash;</span>'
+                tps_str = '<span class="muted">&mdash;</span>'
 
                 if slug and slug in r.get("all_scores", {}):
-                    scores_data = r["all_scores"][slug].get("scores", {})
-                    if scores_data.get("intelligence") is not None:
-                        intel_str = f'{scores_data["intelligence"]:.1f}'
-                    if scores_data.get("coding") is not None:
-                        coding_str = f'{scores_data["coding"]:.1f}'
-                    if scores_data.get("agentic") is not None:
-                        agentic_str = f'{scores_data["agentic"]:.1f}'
+                    entry = r["all_scores"][slug]
+                    score = scoring.numeric_score(entry.get("score"))
+                    performance = entry.get("performance") or {}
+                    if score is not None:
+                        aa_str = f'{score:.1f}'
+                    if scoring.numeric_score(performance.get("ttft")) is not None:
+                        ttft_str = f'{performance["ttft"]:.2f}s'
+                    if scoring.numeric_score(performance.get("tps")) is not None:
+                        tps_str = f'{performance["tps"]:.1f}'
 
                 set_col = f'<td rowspan="{len(items)}" style="vertical-align: top"><b>{html.escape(display_name)}</b><br><span class="muted" style="font-size:0.8rem">({html.escape(set_id)})</span></td>' if i == 0 else ''
 
@@ -578,15 +586,15 @@ def _render_html(data: dict) -> str:
                   <td>{html.escape(model)}</td>
                   <td>{html.escape(variant)}</td>
                   <td><span class="mono">{html.escape(slug)}</span></td>
-                  <td class="score-cell">{intel_str}</td>
-                  <td class="score-cell">{coding_str}</td>
-                  <td class="score-cell">{agentic_str}</td>
+                  <td class="score-cell">{aa_str}</td>
+                  <td class="score-cell">{ttft_str}</td>
+                  <td class="score-cell">{tps_str}</td>
                 </tr>
                 """)
         if trs:
             ref_sets_table = f"""
             <table class="data-table">
-              <thead><tr><th>Reference Set</th><th>Model</th><th>Variant</th><th>AA Slug</th><th class="num">Intelligence</th><th class="num">Coding</th><th class="num">Agentic</th></tr></thead>
+              <thead><tr><th>Reference Set</th><th>Model</th><th>Variant</th><th>AA Slug</th><th class="num">AA</th><th class="num">TTFT</th><th class="num">TPS</th></tr></thead>
               <tbody>{"".join(trs)}</tbody>
             </table>
             """

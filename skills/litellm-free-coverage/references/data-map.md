@@ -4,8 +4,9 @@ All paths relative to `data_dir` (`~/.local/share/model-manager`) unless noted.
 Config: `~/.config/model-manager/config.toml`.
 
 ## Library & scores
-- `models.json` — curated library. `models.<id>.variants.<v>`: `aa_slug` (score
-  lookup key), `scores` snapshot, `tags` (`tier-1/2/3` managed, others manual),
+- `models.json` — curated library. `models.<id>.variants.<v>`: independent
+  `aa_slug` / `bl_slug` score lookup keys, `scores: {AA, BL}` snapshot,
+  `performance: {ttft, tps}`, `tags` (`tier-1/2/3` managed, others manual),
   `include_in_litellm` (user exclusion, never auto-modified),
   `provider_ids.<provider>.<pid>` → scan metadata (`availability`, `assessment`).
   `reference_sets.<id>`: named benchmark groups (`display_name`, `items[]` of
@@ -17,10 +18,13 @@ Config: `~/.config/model-manager/config.toml`.
   Weak and unscanned copies are kept. Unservable user targets are never
   dropped silently: they leave a `# user fallback ...` comment at the end of
   the chain in the generated YAML.
-- `model_scores.json` — processed AA scores keyed by `aa_slug`
-  (`intelligence`, `coding`, `agentic`, `ttft`, `tps`). Agentic comes from the
-  AA language-models API, not the model-list endpoint.
-- `aa_raw_response.json` — raw API dump (debugging only).
+- `model_scores.json` — v2 `providers.AA.models` and `providers.BL.models`, each
+  keyed in its own source slug namespace with a scalar `score`. AA performance
+  is separate. BL is published overall, ranking-eligible Supported evidence only;
+  Estimated rows never enter processed scores. Metadata includes BL dataset and
+  ranking versions. Legacy coding/agentic dimensions are retired.
+- `aa_raw_response.json`, `bl_raw_response.json`, `bl_manifest.json` — raw
+  source/provenance files. BL downloads are manifest-SHA-256 validated.
 
 ## Health & availability
 - `model_scan.json` — routine health scan written by `models scan`: only the

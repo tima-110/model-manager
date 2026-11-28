@@ -10,7 +10,7 @@ description: >
   variant, retagging, reference set, benchmark set, pinning a set, fallback,
   fallback order, or preferring one model over another, or asks whether the
   model list is missing anything — even if they don't mention model-manager. Runs the
-  interactive three-phase discover workflow and asks before every write.
+  interactive guided discover workflow and asks before every write.
 ---
 
 # Model List Manager — Add / Discover / CRUD for models.json
@@ -22,8 +22,9 @@ library. Never assume a write; every mutation needs explicit user confirmation.
 ## Recon order (reads first, cheapest first)
 
 1. `models list` — does the family/conceptual model already exist? What variants?
-2. `scores list --filter <name>` — AA slugs + scores (intelligence/coding/agentic,
-   data age). No slug = no scores = unscored variant.
+2. `scores list --filter <name>` — AA/BL source slugs, raw scores, normalized
+   composite, and data age. Missing one provider mapping = missing that provider;
+   neither AA nor BL = unscored variant. BL suggestions are Supported only.
 3. Provider caches (`*_available_models.json`, `free_models.json`,
    `openrouter_free_models.json`) — who offers which provider IDs? Note
    `fetched_at` staleness.
@@ -62,7 +63,7 @@ one version: `standard`/`pro`, `flash`, `flash-lite`, `cheap`, `fast`,
 Walk the same three phases, confirming each before writing anything:
 
 1. **AA slug identification** — `scores list --filter <name>`, pick exact slug
-   per variant (e.g. `deepseek-v4-1-flash` I:39.5). Reasoning only by default;
+   per variant (e.g. `deepseek-v4-1-flash` AA:39.5). Reasoning only by default;
    skip `non-reasoning` slugs unless the user asks. When AA offers the same
    model at multiple reasoning efforts (High / XHigh / Max), prefer High/XHigh
    (what we run) over Max — but Max is fine when it is the only reasoning
@@ -70,10 +71,12 @@ Walk the same three phases, confirming each before writing anything:
    unscored variant; say so plainly, never invent scores, never tier it.
 2. **Variant definition** — new model entry vs variant of existing identity
    (Decision 0 above decides; when unsure, ask). Create skeleton
-   via `aliases add <model> --variant <v> --aa-slug <slug>` (sets the slug
-   only — no scores snapshot). Always run `scores sync` after so the
-   variant's `scores` snapshot is backfilled from `model_scores.json`.
-3. **Provider mapping** — map ALL providers offering the model, always
+   via `aliases add <model> --variant <v> --aa-slug <slug>`; add `--bl-slug`
+   only after explicitly identifying the Supported BenchLM record. Always run
+   `scores sync` afterward to merge provider snapshots from `model_scores.json`.
+3. **Score-provider mapping** — offer normalized name/creator BL suggestions but
+   require selection; never auto-accept an ambiguous BL identity. `--yolo` skips BL.
+4. **Provider mapping** — map ALL providers offering the model, always
    (`aliases discover <provider> <ids>` suggests; `models discover --provider`
    scopes). Exact form per provider ID:
    `aliases add <model> --variant <v> --provider <p> --provider-id <pid>`.

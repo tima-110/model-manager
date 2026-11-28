@@ -65,15 +65,15 @@ def _collect_variants(config: AppConfig) -> dict[str, dict]:
     }
     groups: dict[str, dict] = {}
     blocked = blocks.blocked_set(config)
-    # Same live-only banding as the alias collector so fallback grouping
-    # agrees with alias grouping even when a stored tag lags behind.
+    # Use one live cohort for normalization, tier bands, and score ordering.
+    live = tags.live_variant_keys(data, config, blocked)
     tier_map = tags.compute_tiers(
         data,
         t1_ratio=config.tags.tier1_min_ratio,
         t2_ratio=config.tags.tier2_min_ratio,
-        only=tags.live_variant_keys(data, config, blocked),
+        only=live,
     )
-    for key, v in tags.variant_scores(data).items():
+    for key, v in tags.variant_scores(data, only=live).items():
         info = v["info"]
         if info.get("include_in_litellm") is False:
             continue

@@ -6,15 +6,14 @@ import difflib
 from datetime import datetime
 from pathlib import Path
 
-from model_manager.config import AppConfig, get_scores_path
-from model_manager.domain import storage, models
+from model_manager.config import AppConfig
+from model_manager.domain import storage, models, scoring, scores as score_service
 
 def resolve_id(provider_id: str, config: AppConfig) -> dict | None:
     """
-    Resolves a provider_id to its AA slug and retrieves scores.
+    Resolves a provider_id to its model identity and AA/BL scores.
     """
     data = storage.load_models_data(config)
-    scores = load_json_safe(get_scores_path(config))
 
     # 1. Explicit Match
     for model_id, model_data in data.get("models", {}).items():
@@ -28,11 +27,13 @@ def resolve_id(provider_id: str, config: AppConfig) -> dict | None:
 
                 if found:
                     aa_slug = variant_data.get("aa_slug")
-                    score_data = scores.get("models", {}).get(aa_slug)
+                    bl_slug = variant_data.get("bl_slug")
+                    score_data = score_service.get_scores_for_variant(config, variant_data)
                     return {
                         "model": model_id,
                         "variant": variant_id,
                         "aa_slug": aa_slug,
+                        "bl_slug": bl_slug,
                         "scores": score_data,
                         "method": "explicit"
                     }
@@ -45,11 +46,13 @@ def resolve_id(provider_id: str, config: AppConfig) -> dict | None:
             variant_data = model_data["variants"].get(default_variant)
             if variant_data:
                 aa_slug = variant_data.get("aa_slug")
-                score_data = scores.get("models", {}).get(aa_slug)
+                bl_slug = variant_data.get("bl_slug")
+                score_data = score_service.get_scores_for_variant(config, variant_data)
                 return {
                     "model": provider_id,
                     "variant": default_variant,
                     "aa_slug": aa_slug,
+                    "bl_slug": bl_slug,
                     "scores": score_data,
                     "method": "default_fallback"
                 }
@@ -64,7 +67,7 @@ def load_json_safe(path: Path) -> dict:
     except json.JSONDecodeError:
         return {}
 
-def add_alias(config: AppConfig, model_id: str, provider: str | None = None, provider_id: str | None = None, variant_id: str = "standard", family: str | None = None, display_name: str | None = None, aa_slug: str | None = None, scores: dict | None = None) -> None:
+def add_alias(config: AppConfig, model_id: str, provider: str | None = None, provider_id: str | None = None, variant_id: str = "standard", family: str | None = None, display_name: str | None = None, aa_slug: str | None = None, bl_slug: str | None = None, scores: dict | None = None) -> None:
     """Registers a provider_id to a model variant, or creates a skeleton model."""
     # Ensure the conceptual model exists first
     models.add_model(config, model_id, family=family, display_name=display_name)
@@ -75,6 +78,7 @@ def add_alias(config: AppConfig, model_id: str, provider: str | None = None, pro
     if variant_id not in model["variants"]:
         model["variants"][variant_id] = {
             "aa_slug": None,
+            "bl_slug": None,
             "provider_ids": {},
             "notes": "",
             "include_in_litellm": True,
@@ -106,8 +110,16 @@ def add_alias(config: AppConfig, model_id: str, provider: str | None = None, pro
 
     if aa_slug:
         variant["aa_slug"] = aa_slug
+    if bl_slug:
+        variant["bl_slug"] = bl_slug
     if scores:
-        variant["scores"] = scores
+        merged_scores = scoring.provider_scores(variant)
+        merged_scores.update(scoring.provider_scores(scores))
+        variant["scores"] = merged_scores
+        performance = scoring.performance_metrics(variant)
+        performance.update(scoring.performance_metrics(scores))
+        if performance:
+            variant["performance"] = performance
 
 
     if "meta" not in data:
@@ -119,9 +131,9 @@ def add_alias(config: AppConfig, model_id: str, provider: str | None = None, pro
 def discover_aliases(config: AppConfig, provider: str, ids: list[str]) -> list[dict]:
     """Suggests AA slugs for unmapped provider IDs."""
     data = storage.load_models_data(config)
-    scores = load_json_safe(get_scores_path(config))
-    all_aa_slugs = list(scores.get("models", {}).keys())
-    all_aa_names = [m.get("name") for m in scores.get("models", {}).values() if m.get("name")]
+    aa_entries = score_service.list_provider_scores(config, "AA")
+    all_aa_slugs = list(aa_entries)
+    all_aa_names = [m.get("name") for m in aa_entries.values() if m.get("name")]
 
     suggestions = []
     for pid in ids:
