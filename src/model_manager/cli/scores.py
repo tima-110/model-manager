@@ -1,65 +1,113 @@
-"""CLI commands for managing Artificial Analysis score ingestion."""
+"""CLI commands for multi-provider benchmark score ingestion."""
 from __future__ import annotations
 
 import json
-import typer
+from enum import Enum
 from pathlib import Path
-from rich.table import Table
+
+import typer
 from rich.progress import Progress, SpinnerColumn, TextColumn
+from rich.table import Table
 
 from model_manager.config import load_config
-from model_manager.domain import scores, models
+from model_manager.domain import models, scores, scoring
 from .common import console
 
-scores_app = typer.Typer(help="Manage Artificial Analysis score ingestion.")
+scores_app = typer.Typer(help="Manage Artificial Analysis and BenchLM score ingestion.")
+
+
+class ScoreProviderOption(str, Enum):
+    aa = "aa"
+    bl = "bl"
+    all = "all"
+
+
+def _report_results(results: dict, warning_only: bool = False) -> None:
+    for provider, result in results.items():
+        if result.get("success"):
+            message = f"[green]{provider}: synced {result['count']} models.[/green]"
+            skipped = result.get("meta", {}).get("skipped_estimated")
+            if skipped:
+                message += f" [dim]({skipped} Estimated rows skipped)[/dim]"
+            console.print(message)
+        else:
+            color = "yellow" if warning_only else "red"
+            label = "Warning" if warning_only else "Error"
+            console.print(f"[{color}]{label}: {provider}: {result.get('error', 'fetch failed')}[/{color}]")
+
 
 @scores_app.command("fetch")
 def scores_fetch(
+    provider: ScoreProviderOption = typer.Option(
+        ScoreProviderOption.all, "--provider", "-p", case_sensitive=False,
+        help="Score provider to fetch (default: both).",
+    ),
     config: Path | None = typer.Option(None, "--config", "-c"),
 ) -> None:
-    """Fetch latest model scores from Artificial Analysis."""
+    """Fetch latest scores from AA, BenchLM, or both."""
     cfg = load_config(config)
-    api_key = scores.get_api_key()
-
-    if not api_key:
-        console.print("[red]Error: ARTIFICIAL_ANALYSIS_API_KEY not found in environment.[/red]")
-        raise typer.Exit(1)
-
     with Progress(SpinnerColumn(), TextColumn("[progress.description]{task.description}")) as progress:
-        progress.add_task(description="Fetching data from AA...", total=None)
-        data = scores.fetch_aa_data(api_key, cfg)
-
-        if not data:
-            console.print("[red]Error: Failed to fetch data from AA API.[/red]")
-            raise typer.Exit(1)
-
-        progress.add_task(description="Processing and saving scores...", total=None)
-        processed = scores.process_aa_data(data, cfg)
-
-        progress.add_task(description="Fetching agentic index...", total=None)
-        agentic_updated = scores.merge_agentic_scores(cfg, api_key)
-
-    console.print(f"[green]Successfully synced {processed['meta']['total_models']} models.[/green]")
-    if agentic_updated:
-        console.print(f"[dim]Updated agentic index for {agentic_updated} models.[/dim]")
+        progress.add_task(description=f"Fetching {provider.value.upper()} scores...", total=None)
+        results = scores.fetch_selected_scores(cfg, provider.value)
+    _report_results(results)
+    if any(not result.get("success") for result in results.values()):
+        raise typer.Exit(1)
 
 
 @scores_app.command("sync")
 def scores_sync(
     config: Path | None = typer.Option(None, "--config", "-c"),
 ) -> None:
-    """Update model variants in models.json with current scores from the local cache."""
+    """Update model variants with all provider scores from the local cache."""
     cfg = load_config(config)
-
     with Progress(SpinnerColumn(), TextColumn("[progress.description]{task.description}")) as progress:
         progress.add_task(description="Syncing scores to models library...", total=None)
         try:
             updated_count = scores.sync_scores_to_models(cfg)
-        except RuntimeError as e:
-            console.print(f"[red]Error: {e}[/red]")
+        except RuntimeError as exc:
+            console.print(f"[red]Error: {exc}[/red]")
             raise typer.Exit(1)
-
     console.print(f"[green]Successfully updated scores for {updated_count} model variants.[/green]")
+
+
+def _selected_rows(cfg, selected: tuple[str, ...]) -> list[dict]:
+    rows = []
+    models_data = models.storage.load_models_data(cfg)
+    for model_id, model_info in models_data.get("models", {}).items():
+        for variant_id, variant_info in model_info.get("variants", {}).items():
+            snapshot = scores.get_scores_for_variant(cfg, variant_info) or {"scores": {}, "performance": {}}
+            provider_scores = {
+                key: value for key, value in snapshot["scores"].items() if key in selected
+            }
+            if not provider_scores:
+                continue
+            rows.append({
+                "key": f"{model_id}/{variant_id}",
+                "id1": model_id,
+                "id2": variant_id,
+                "provider": "+".join(selected),
+                "scores": provider_scores,
+                "performance": snapshot["performance"],
+            })
+    return rows
+
+
+def _catalog_rows(cfg, selected: tuple[str, ...]) -> list[dict]:
+    rows = []
+    for provider in selected:
+        for slug, entry in scores.list_provider_scores(cfg, provider).items():
+            raw = scoring.numeric_score(entry.get("score"))
+            provider_scores = {provider: raw} if raw is not None else {}
+            rows.append({
+                "key": f"{provider}:{slug}",
+                "id1": entry.get("name") or slug,
+                "id2": slug,
+                "provider": provider,
+                "scores": provider_scores,
+                "performance": entry.get("performance") or {},
+                "source": entry,
+            })
+    return rows
 
 
 @scores_app.command("list")
@@ -67,98 +115,83 @@ def scores_list(
     filter: str | None = typer.Option(None, "--filter", "-f"),
     refresh: bool = typer.Option(False, "--refresh"),
     selected_models: bool = typer.Option(False, "--selected-models"),
+    provider: ScoreProviderOption = typer.Option(
+        ScoreProviderOption.all, "--provider", "-p", case_sensitive=False,
+    ),
     config: Path | None = typer.Option(None, "--config", "-c"),
     json_output: bool = typer.Option(False, "--json"),
 ) -> None:
-    """List model scores in a table.
-
-    --selected-models: Only show models defined in models.json with an aa_slug.
-    --filter: Filter the list by name or slug.
-    --refresh: Force a refresh of scores from the API before listing.
-    """
+    """List raw provider scores and normalized composites."""
     cfg = load_config(config)
-
+    selected = scores.selected_providers(provider.value)
     if refresh:
-        api_key = scores.get_api_key()
-        if not api_key:
-            console.print("[red]Error: ARTIFICIAL_ANALYSIS_API_KEY missing. Cannot refresh.[/red]")
-            raise typer.Exit(1)
-
         with Progress(SpinnerColumn(), TextColumn("[progress.description]{task.description}")) as progress:
-            progress.add_task(description="Refreshing scores from AA...", total=None)
-            raw = scores.fetch_aa_data(api_key, cfg)
-            if raw:
-                scores.process_aa_data(raw, cfg)
-                scores.merge_agentic_scores(cfg, api_key)
-            else:
-                console.print("[yellow]Warning: Failed to fetch latest scores. Using cached data.[/yellow]")
+            progress.add_task(description=f"Refreshing {provider.value.upper()} scores...", total=None)
+            results = scores.fetch_selected_scores(cfg, provider.value)
+        _report_results(results, warning_only=True)
 
-    all_scores = scores.list_all_scores(cfg)
-    if not all_scores:
+    try:
+        if json_output and not filter and not selected_models:
+            data = scores.load_scores_data(cfg)
+            output = {
+                "schema_version": data["schema_version"],
+                "providers": {key: data["providers"][key] for key in selected if key in data["providers"]},
+            }
+            console.print(json.dumps(output, indent=2))
+            return
+        rows = _selected_rows(cfg, selected) if selected_models else _catalog_rows(cfg, selected)
+    except RuntimeError as exc:
+        console.print(f"[red]Error: {exc}[/red]")
+        raise typer.Exit(1)
+
+    if not rows:
         console.print("[yellow]No processed scores found. Run 'scores fetch' first.[/yellow]")
         return
-
-    if json_output and not filter and not selected_models:
-        # Simplified JSON output for the base case
-        console.print(json.dumps({"models": all_scores}, indent=2))
-        return
-
-    rows = []
-    if selected_models:
-        models_data = models.storage.load_models_data(cfg)
-        lib_models = models_data.get("models", {})
-        for mid, m_info in lib_models.items():
-            for vid, v_info in m_info.get("variants", {}).items():
-                slug = v_info.get("aa_slug")
-                if slug and slug in all_scores:
-                    rows.append({
-                        "id1": mid,
-                        "id2": vid,
-                        "scores": all_scores[slug].get("scores", {})
-                    })
-    else:
-        for slug, s_data in all_scores.items():
-            rows.append({
-                "id1": s_data.get("name", slug),
-                "id2": slug,
-                "scores": s_data.get("scores", {})
-            })
-
     if filter:
-        f_lower = filter.lower()
-        rows = [r for r in rows if f_lower in r["id1"].lower() or f_lower in r["id2"].lower()]
-
+        lowered = filter.lower()
+        rows = [row for row in rows if lowered in row["id1"].lower() or lowered in row["id2"].lower()]
     if not rows:
         console.print("[yellow]No models found matching the criteria.[/yellow]")
         return
 
+    normalized, anchors = scoring.normalize_cohort({row["key"]: row["scores"] for row in rows})
+    for row in rows:
+        row.update(normalized[row["key"]])
+
     if json_output:
-        json_models = {}
-        for r in rows:
-            json_models[r["id2"]] = {"name": r["id1"], "scores": r["scores"]}
-        console.print(json.dumps({"models": json_models}, indent=2))
+        output_rows = {
+            row["key"]: {
+                "name": row["id1"],
+                "slug": row["id2"],
+                "provider": row["provider"],
+                "scores": row["raw_scores"],
+                "normalized_scores": row["normalized_scores"],
+                "composite": row["composite"],
+                "performance": row["performance"],
+            }
+            for row in rows
+        }
+        console.print(json.dumps({"models": output_rows, "normalization": anchors}, indent=2))
         return
 
     title = "Selected Model Scores" if selected_models else "All Model Scores"
     table = Table(title=title)
     table.add_column("Model/Name", style="cyan")
     table.add_column("Variant/Slug", style="magenta")
-    table.add_column("Intel", justify="right", style="green")
-    table.add_column("Coding", justify="right", style="green")
-    table.add_column("Agentic", justify="right", style="green")
+    table.add_column("Source", style="dim")
+    table.add_column("AA", justify="right", style="green")
+    table.add_column("BL", justify="right", style="green")
+    table.add_column("Composite", justify="right", style="yellow")
     table.add_column("TTFT (s)", justify="right", style="dim")
     table.add_column("TPS", justify="right", style="dim")
-
-    for r in rows:
-        s = r["scores"]
+    for row in rows:
+        raw = row["raw_scores"]
+        performance = row["performance"]
+        composite = row["composite"]
         table.add_row(
-            r["id1"],
-            r["id2"],
-            str(s.get("intelligence", "N/A")),
-            str(s.get("coding", "N/A")),
-            str(s.get("agentic", "N/A")),
-            str(s.get("ttft", "N/A")),
-            str(s.get("tps", "N/A"))
+            row["id1"], row["id2"], row["provider"],
+            str(raw.get("AA", "N/A")), str(raw.get("BL", "N/A")),
+            f"{composite:.3f}" if composite is not None else "N/A",
+            str(performance.get("ttft", "N/A")), str(performance.get("tps", "N/A")),
         )
-
     console.print(table)

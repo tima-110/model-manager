@@ -23,10 +23,15 @@ def test_help():
 def test_scores_fetch_no_key(monkeypatch: pytest.MonkeyPatch):
     """Verify scores fetch fails gracefully without an API key."""
     monkeypatch.delenv("ARTIFICIAL_ANALYSIS_API_KEY", raising=False)
-
-    result = runner.invoke(app, ["scores", "fetch"])
+    from unittest.mock import patch
+    with patch("model_manager.domain.scores.fetch_selected_scores", return_value={
+        "AA": {"success": False, "error": "ARTIFICIAL_ANALYSIS_API_KEY not found in environment or keychain"},
+        "BL": {"success": True, "count": 2, "meta": {}},
+    }):
+        result = runner.invoke(app, ["scores", "fetch"])
     assert result.exit_code == 1
-    assert "Error: ARTIFICIAL_ANALYSIS_API_KEY not found" in result.stdout
+    assert "Error: AA: ARTIFICIAL_ANALYSIS_API_KEY not found" in result.stdout
+    assert "BL: synced 2 models" in result.stdout
 
 def test_scores_sync_no_file():
     """Verify scores sync fails gracefully when scores file is missing."""
@@ -95,3 +100,34 @@ def test_models_scan_no_targets_exits_one(tmp_path):
 
     assert result.exit_code == 1
     assert "Nothing to scan" in result.stdout
+
+
+def test_scores_fetch_explicit_provider_forwarded():
+    from unittest.mock import patch
+    with patch("model_manager.domain.scores.fetch_selected_scores", return_value={
+        "BL": {"success": True, "count": 3, "meta": {}},
+    }) as fetch:
+        result = runner.invoke(app, ["scores", "fetch", "--provider", "bl"])
+    assert result.exit_code == 0
+    fetch.assert_called_once()
+    assert fetch.call_args.args[1] == "bl"
+
+
+def test_scores_list_json_filters_provider(tmp_path):
+    import json
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "model_scores.json").write_text(json.dumps({
+        "schema_version": 2,
+        "providers": {
+            "AA": {"meta": {}, "models": {"a": {"name": "A", "score": 10}}},
+            "BL": {"meta": {"ranking_mode": "bench-align-v5"}, "models": {"b": {"name": "B", "score": 20}}},
+        },
+    }))
+    config = tmp_path / "config.toml"
+    config.write_text(f'data_dir = "{data}"\n')
+    result = runner.invoke(app, ["scores", "list", "--provider", "bl", "--json", "--config", str(config)])
+    assert result.exit_code == 0, result.stdout
+    payload = json.loads(result.stdout)
+    assert set(payload["providers"]) == {"BL"}
+    assert payload["providers"]["BL"]["models"]["b"]["score"] == 20

@@ -9,6 +9,7 @@ def load_json(filename):
 
 def main():
     scores = load_json("model_scores.json")
+    aa_models = scores.get("providers", {}).get("AA", {}).get("models", {})
     
     openrouter_data = load_json("openrouter_free_models.json")
     nvidia_data = load_json("nvidia_available_models.json")
@@ -20,9 +21,9 @@ def main():
     
     results = []
     
-    for slug, info in scores['models'].items():
-        intelligence = info['scores'].get('intelligence')
-        if intelligence is None or intelligence <= 30:
+    for slug, info in aa_models.items():
+        aa_score = info.get('score')
+        if aa_score is None or aa_score <= 30:
             continue
             
         # We search for the slug in the IDs.
@@ -52,7 +53,7 @@ def main():
             results.append({
                 "model": info['name'],
                 "slug": slug,
-                "intelligence": intelligence,
+                "aa_score": aa_score,
                 "ids": (match_or, match_nv, match_ol)
             })
     
@@ -60,11 +61,11 @@ def main():
         print("No models found matching all criteria with fuzzy matching.")
         return
         
-    print(f"{'Model':<30} | {'Intelligence':<12} | {'IDs'}")
+    print(f"{'Model':<30} | {'AA':<12} | {'IDs'}")
     print("-" * 80)
     for res in results:
         ids_str = f"OR: {res['ids'][0]}, NV: {res['ids'][1]}, OL: {res['ids'][2]}"
-        print(f"{res['model']:<30} | {res['intelligence']:<12} | {ids_str}")
+        print(f"{res['model']:<30} | {res['aa_score']:<12} | {ids_str}")
 
 if __name__ == "__main__":
     main()

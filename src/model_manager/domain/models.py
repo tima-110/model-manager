@@ -161,6 +161,7 @@ def resolve_model(model_id: str, config: AppConfig) -> dict | None:
             {
                 "variant_id": vid,
                 "aa_slug": vdata.get("aa_slug"),
+                "bl_slug": vdata.get("bl_slug"),
                 "provider_ids": vdata.get("provider_ids", {})
             }
             for vid, vdata in model_data.get("variants", {}).items()

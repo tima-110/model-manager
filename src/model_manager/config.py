@@ -251,6 +251,17 @@ def get_raw_scores_path(config: AppConfig) -> Path:
     """Return path to the raw AA response JSON file."""
     return config.data_dir / "aa_raw_response.json"
 
+
+def get_raw_bl_scores_path(config: AppConfig) -> Path:
+    """Return path to the raw BenchLM leaderboard export."""
+    return config.data_dir / "bl_raw_response.json"
+
+
+def get_bl_manifest_path(config: AppConfig) -> Path:
+    """Return path to the BenchLM dataset manifest."""
+    return config.data_dir / "bl_manifest.json"
+
+
 def get_free_models_path(config: AppConfig) -> Path:
     """Return path to the OpenRouter free models JSON file."""
     return config.data_dir / "openrouter_free_models.json"

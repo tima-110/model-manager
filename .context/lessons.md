@@ -48,3 +48,15 @@ projects using the same tool or pattern, copy it to ~/practices/lessons.md.
 **Apply when:** Any AA endpoint 410s/404s, or `model_scores.json` suddenly shows null ttft/tps — re-diff the response schema, don't just swap the URL.
 **Global?** Yes — appended to `~/practices/lessons.md` as the API-retirement pattern.
 
+### 2026-11-28: Provider Normalization Must Share the Live Cohort
+**Context:** Adding BenchLM alongside AA and replacing the old dimension average with cross-provider normalized scores.
+**Insight:** Min-max normalization is cohort-dependent. Compute each provider's anchors over the same live eligible variants used by tiering, ignore missing providers rather than substituting zero, use 0.5 for zero-span providers, and derive values at read time. Tier aliases and fallback ordering must receive that same live cohort or blocked/dead models can silently pin a scale again.
+**Apply when:** Changing score providers, normalization rules, tier bands, alias picks, or fallback ordering.
+**Global?** No — the live-cohort rule is tied to this project's block ledger and alias/fallback behavior.
+
+### 2026-11-28: Schema Sync Must Migrate Every Linked State File
+**Context:** Real-copy validation of the provider-score v2 migration initially showed variant snapshots migrating while `model_scores.json` stayed legacy until a later fetch.
+**Insight:** A synchronization command that reads legacy data and writes only one of its linked files leaves a partially migrated system. Persist both the score cache and model snapshots with separate non-overwriting backups and idempotent second-run behavior. Also validate against real backup values: variants with `intelligence: null` and only retired agentic values correctly become unscored when AA=Intelligence; performance data still survives.
+**Apply when:** Changing persisted schemas that are duplicated or joined across JSON files.
+**Global?** No — the AA semantics are project-specific, though the full-state validation pattern generalizes.
+

@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from model_manager.config import AppConfig, get_radar_output_path
-from model_manager.domain import blocks, prices as prices_mod, scores, storage
+from model_manager.domain import blocks, prices as prices_mod, scores, scoring, storage
 
 
 PROXY_TIER = "IN_LITELLM_PROXY"
@@ -60,28 +60,54 @@ def _num(value) -> float | None:
     return f
 
 
-def _variant_scores(v_info: dict, all_scores: dict) -> dict:
-    """Prefer the variant snapshot; fall back to the AA score cache."""
-    snap = v_info.get("scores") or {}
-    if any(snap.get(k) is not None for k in ("intelligence", "coding", "agentic")):
-        return {
-            "intelligence": _num(snap.get("intelligence")),
-            "coding": _num(snap.get("coding")),
-            "agentic": _num(snap.get("agentic")),
-            "ttft_s": _num(snap.get("ttft")),
-            "tps": _num(snap.get("tps")),
-        }
+def _variant_scores(v_info: dict, all_scores: dict, bl_scores: dict | None = None) -> dict:
+    """Read provider snapshots, filling AA/BL gaps from source caches."""
+    raw = scoring.provider_scores(v_info)
+    performance = scoring.performance_metrics(v_info)
     slug = v_info.get("aa_slug")
-    if slug and slug in all_scores:
-        s = (all_scores[slug].get("scores") or {})
-        return {
-            "intelligence": _num(s.get("intelligence")),
-            "coding": _num(s.get("coding")),
-            "agentic": _num(s.get("agentic")),
-            "ttft_s": _num(s.get("ttft")),
-            "tps": _num(s.get("tps")),
-        }
-    return {"intelligence": None, "coding": None, "agentic": None, "ttft_s": None, "tps": None}
+    entry = all_scores.get(slug) if slug else None
+    if entry:
+        if "AA" not in raw:
+            score = scoring.numeric_score(entry.get("score"))
+            if score is not None:
+                raw["AA"] = score
+        for key, value in (entry.get("performance") or {}).items():
+            if key not in performance and scoring.numeric_score(value) is not None:
+                performance[key] = value
+    bl_slug = v_info.get("bl_slug")
+    if "BL" not in raw and bl_scores and bl_slug in bl_scores:
+        bl_score = scoring.numeric_score(bl_scores[bl_slug].get("score"))
+        if bl_score is not None:
+            raw["BL"] = bl_score
+    return {
+        "aa": _num(raw.get("AA")),
+        "bl": _num(raw.get("BL")),
+        "composite": None,
+        "ttft_s": _num(performance.get("ttft")),
+        "tps": _num(performance.get("tps")),
+    }
+
+
+def _source_scores(entry: dict) -> dict:
+    """Read one AA source entry; BL never joins by an implicit slug match."""
+    performance = entry.get("performance") or {}
+    return {
+        "aa": _num(entry.get("score")),
+        "bl": None,
+        "composite": None,
+        "ttft_s": _num(performance.get("ttft")),
+        "tps": _num(performance.get("tps")),
+    }
+
+
+def _attach_composites(rows: list[dict]) -> None:
+    """Normalize across the radar population without changing tier anchors."""
+    normalized, _ = scoring.normalize_cohort({
+        row["id"]: {"AA": row["scores"]["aa"], "BL": row["scores"]["bl"]}
+        for row in rows
+    })
+    for row in rows:
+        row["scores"]["composite"] = normalized[row["id"]]["composite"]
 
 
 def _pid_lookup_keys(
@@ -109,6 +135,7 @@ def collect_radar_data(cfg: AppConfig) -> dict:
     """Assemble the radar payload from local JSON files and LiteLLM cost map."""
     models_data = storage.load_models_data(cfg)
     all_scores = scores.list_all_scores(cfg)
+    bl_scores = scores.list_provider_scores(cfg, "BL")
     price_lib = prices_mod.load_radar_prices(cfg)
     try:
         blocked_keys = {e["key"] for e in blocks.blocked_summary(cfg)}
@@ -125,7 +152,7 @@ def collect_radar_data(cfg: AppConfig) -> dict:
         family = m_info.get("family", "unknown")
         variants = m_info.get("variants", {})
         for vid, v_info in variants.items():
-            v_scores = _variant_scores(v_info, all_scores)
+            v_scores = _variant_scores(v_info, all_scores, bl_scores)
             included = v_info.get("include_in_litellm") is not False
             provider_ids = v_info.get("provider_ids", {}) or {}
             mappings = [
@@ -201,9 +228,9 @@ def collect_radar_data(cfg: AppConfig) -> dict:
                 "provider_mappings": prov_mappings,
                 "arch": v_info.get("aa_slug") or "",
                 "scores": {
-                    "intelligence": v_scores["intelligence"],
-                    "coding": v_scores["coding"],
-                    "agentic": v_scores["agentic"],
+                    "aa": v_scores["aa"],
+                    "bl": v_scores["bl"],
+                    "composite": v_scores["composite"],
                     "ttft_ms": round(ttft_ms, 1) if ttft_ms is not None else None,
                     "tps": v_scores["tps"],
                 },
@@ -240,7 +267,7 @@ def collect_radar_data(cfg: AppConfig) -> dict:
             if slug is None:
                 short = pid.split("/")[-1].lower().replace(":free", "")
                 slug = slug_index.get(short)
-            s = (all_scores.get(slug, {}).get("scores") or {}) if slug else {}
+            source_scores = _source_scores(all_scores[slug]) if slug else _source_scores({})
             if slug:
                 covered_slugs.add(slug.lower())
             prov_cfg = cfg.providers.get(prov_key)
@@ -249,7 +276,7 @@ def collect_radar_data(cfg: AppConfig) -> dict:
             if prefix:
                 lookup_keys.append(f"{prefix}/{pid}")
             price = prices_mod.lookup_price(lookup_keys, price_lib)
-            ttft = _num(s.get("ttft"))
+            ttft = source_scores["ttft_s"]
             rows.append({
                 "id": f"candidate/{prov_key}/{pid}",
                 "model": pid,
@@ -262,11 +289,11 @@ def collect_radar_data(cfg: AppConfig) -> dict:
                 "provider_id": pid,
                 "arch": "",
                 "scores": {
-                    "intelligence": _num(s.get("intelligence")),
-                    "coding": _num(s.get("coding")),
-                    "agentic": _num(s.get("agentic")),
+                    "aa": source_scores["aa"],
+                    "bl": source_scores["bl"],
+                    "composite": source_scores["composite"],
                     "ttft_ms": round(ttft * 1000, 1) if ttft else None,
-                    "tps": _num(s.get("tps")),
+                    "tps": source_scores["tps"],
                 },
                 "health": {"assessment": "Unscanned", "availability": None},
                 "price_per_1m": price,
@@ -280,8 +307,8 @@ def collect_radar_data(cfg: AppConfig) -> dict:
     for slug, entry in all_scores.items():
         if str(slug).lower() in covered_slugs or str(slug).lower() in pinned_slugs:
             continue
-        s = (entry.get("scores") or {}) if isinstance(entry, dict) else {}
-        ttft = _num(s.get("ttft"))
+        source_scores = _source_scores(entry)
+        ttft = source_scores["ttft_s"]
         rows.append({
             "id": f"aa/{slug}",
             "model": str(slug),
@@ -294,11 +321,11 @@ def collect_radar_data(cfg: AppConfig) -> dict:
             "provider_id": str(slug),
             "arch": "",
             "scores": {
-                "intelligence": _num(s.get("intelligence")),
-                "coding": _num(s.get("coding")),
-                "agentic": _num(s.get("agentic")),
+                "aa": source_scores["aa"],
+                "bl": source_scores["bl"],
+                "composite": source_scores["composite"],
                 "ttft_ms": round(ttft * 1000, 1) if ttft else None,
-                "tps": _num(s.get("tps")),
+                "tps": source_scores["tps"],
             },
             "health": {"assessment": "Unmapped", "availability": None},
             "price_per_1m": prices_mod.lookup_price([str(slug)], price_lib),
@@ -313,8 +340,8 @@ def collect_radar_data(cfg: AppConfig) -> dict:
         if entry is None:
             missing_pins.append(str(slug))
             continue
-        s = entry.get("scores", {}) or {}
-        ttft = _num(s.get("ttft"))
+        source_scores = _source_scores(entry)
+        ttft = source_scores["ttft_s"]
         pins.append({
             "id": f"reference/{slug}",
             "model": str(slug),
@@ -327,27 +354,28 @@ def collect_radar_data(cfg: AppConfig) -> dict:
             "provider_id": str(slug),
             "arch": "",
             "scores": {
-                "intelligence": _num(s.get("intelligence")),
-                "coding": _num(s.get("coding")),
-                "agentic": _num(s.get("agentic")),
+                "aa": source_scores["aa"],
+                "bl": source_scores["bl"],
+                "composite": source_scores["composite"],
                 "ttft_ms": round(ttft * 1000, 1) if ttft else None,
-                "tps": _num(s.get("tps")),
+                "tps": source_scores["tps"],
             },
             "health": {"assessment": "Reference", "availability": None},
             "price_per_1m": prices_mod.lookup_price([str(slug)], price_lib),
             "litellm_included": False,
         })
     rows.extend(pins)
+    _attach_composites(rows)
 
-    # Flagship: best intelligence among included proxy rows.
+    # Flagship: best normalized composite among included proxy rows.
     flagship = None
     for r in rows:
         if r["tier"] != PROXY_TIER or not r["litellm_included"]:
             continue
-        intel = r["scores"]["intelligence"]
-        if intel is None:
+        quality = r["scores"]["composite"]
+        if quality is None:
             continue
-        if flagship is None or intel > flagship["scores"]["intelligence"]:
+        if flagship is None or quality > flagship["scores"]["composite"]:
             flagship = r
 
     recommendations = _build_recommendations(rows, flagship, blocked_keys)
@@ -356,17 +384,17 @@ def collect_radar_data(cfg: AppConfig) -> dict:
     for slug, info in sorted(all_scores.items(), key=lambda kv: str(kv[1].get("name") or kv[0]).lower()):
         if len(catalog) >= _MAX_CATALOG:
             break
-        cs = (info.get("scores") or {})
-        cttft = _num(cs.get("ttft"))
+        source_scores = _source_scores(info)
+        cttft = source_scores["ttft_s"]
         catalog.append({
             "slug": slug,
             "name": info.get("name") or slug,
             "scores": {
-                "intelligence": _num(cs.get("intelligence")),
-                "coding": _num(cs.get("coding")),
-                "agentic": _num(cs.get("agentic")),
+                "aa": source_scores["aa"],
+                "bl": source_scores["bl"],
+                "composite": source_scores["composite"],
                 "ttft_ms": round(cttft * 1000, 1) if cttft else None,
-                "tps": _num(cs.get("tps")),
+                "tps": source_scores["tps"],
             },
             "price_per_1m": prices_mod.lookup_price([slug], price_lib),
         })
@@ -394,72 +422,65 @@ def collect_radar_data(cfg: AppConfig) -> dict:
 
 
 def _build_recommendations(rows: list[dict], flagship: dict | None, blocked: set[str]) -> list[dict]:
-    """Derive up to 2 insight cards from local data (no dollar claims w/o prices)."""
+    """Derive insight cards using the radar-cohort normalized composite."""
     if flagship is None:
         return []
     f_scores = flagship["scores"]
-    f_intel = f_scores["intelligence"]
-    f_coding = f_scores["coding"]
+    f_quality = f_scores["composite"]
     f_ttft = f_scores["ttft_ms"]
     f_name = flagship["display"]
     recs: list[dict] = []
 
-    def _blocked(r: dict) -> bool:
-        keys = {f"litellm:{r['display']}", f"alias:{r['display']}",
-                f"provider:{r['provider']}/{r['provider_id']}"}
+    def _blocked(row: dict) -> bool:
+        keys = {f"litellm:{row['display']}", f"alias:{row['display']}",
+                f"provider:{row['provider']}/{row['provider_id']}"}
         return bool(keys & blocked)
 
-    # Intelligence delta: best-scoring candidate above the flagship.
-    best_q = None
-    for r in rows:
-        if r["tier"] != CANDIDATE_TIER or _blocked(r):
+    best_quality = None
+    for row in rows:
+        if row["tier"] != CANDIDATE_TIER or _blocked(row):
             continue
-        intel = r["scores"]["intelligence"]
-        if intel is None or f_intel is None or intel <= f_intel:
+        quality = row["scores"]["composite"]
+        if quality is None or f_quality is None or quality <= f_quality:
             continue
-        if best_q is None or intel > best_q["scores"]["intelligence"]:
-            best_q = r
-    if best_q is not None:
-        delta = best_q["scores"]["intelligence"] - f_intel
+        if best_quality is None or quality > best_quality["scores"]["composite"]:
+            best_quality = row
+    if best_quality is not None:
+        delta = best_quality["scores"]["composite"] - f_quality
         price_note = ""
-        if best_q["price_per_1m"] is not None and flagship["price_per_1m"]:
-            pct = (best_q["price_per_1m"] - flagship["price_per_1m"]) / flagship["price_per_1m"] * 100
-            price_note = f" Priced at ${best_q['price_per_1m']:.2f}/1M ({pct:+.0f}% vs flagship)."
+        if best_quality["price_per_1m"] is not None and flagship["price_per_1m"]:
+            pct = (best_quality["price_per_1m"] - flagship["price_per_1m"]) / flagship["price_per_1m"] * 100
+            price_note = f" Priced at ${best_quality['price_per_1m']:.2f}/1M ({pct:+.0f}% vs flagship)."
         recs.append({
             "type": "QUALITY_DELTA",
-            "tag": f"+{delta:.1f} Intelligence",
-            "title": f"{best_q['display']} scores above {f_name}",
-            "summary": (f"AA intelligence {best_q['scores']['intelligence']:.1f} vs "
-                        f"{f_intel:.1f} flagship.{price_note}"),
-            "target": best_q["id"],
+            "tag": f"+{delta:.3f} Composite",
+            "title": f"{best_quality['display']} scores above {f_name}",
+            "summary": (f"Composite {best_quality['scores']['composite']:.3f} vs "
+                        f"{f_quality:.3f} flagship.{price_note}"),
+            "target": best_quality["id"],
         })
 
-    # Latency parity: near-flagship coding at lower TTFT.
-    best_l = None
-    for r in rows:
-        if r["tier"] != CANDIDATE_TIER or _blocked(r):
+    best_latency = None
+    for row in rows:
+        if row["tier"] != CANDIDATE_TIER or _blocked(row):
             continue
-        c, t = r["scores"]["coding"], r["scores"]["ttft_ms"]
-        if c is None or t is None or f_ttft is None:
+        quality, ttft = row["scores"]["composite"], row["scores"]["ttft_ms"]
+        if quality is None or ttft is None or f_ttft is None or f_quality is None:
             continue
-        baseline = f_coding if f_coding is not None else f_intel
-        if baseline is None or c < baseline - 3:
+        if quality < f_quality - 0.05 or ttft >= f_ttft:
             continue
-        if t >= f_ttft:
-            continue
-        if best_l is None or t < best_l["scores"]["ttft_ms"]:
-            best_l = r
-    if best_l is not None:
+        if best_latency is None or ttft < best_latency["scores"]["ttft_ms"]:
+            best_latency = row
+    if best_latency is not None:
         recs.append({
             "type": "LATENCY",
-            "tag": f"{best_l['scores']['ttft_ms']:.0f}ms TTFT",
-            "title": f"{best_l['display']} near-parity coding at lower latency",
-            "summary": (f"Coding {best_l['scores']['coding']:.1f} with TTFT "
-                        f"{best_l['scores']['ttft_ms']:.0f}ms vs {f_ttft:.0f}ms flagship."),
-            "target": best_l["id"],
+            "tag": f"{best_latency['scores']['ttft_ms']:.0f}ms TTFT",
+            "title": f"{best_latency['display']} near-parity quality at lower latency",
+            "summary": (f"Composite {best_latency['scores']['composite']:.3f} with TTFT "
+                        f"{best_latency['scores']['ttft_ms']:.0f}ms vs {f_ttft:.0f}ms flagship."),
+            "target": best_latency["id"],
         })
     return recs[:2]
-
 
 def _get_version() -> str:
     try:
@@ -553,9 +574,9 @@ tbody tr:hover{background:#20242f}
   <div class="controls">
     <input type="text" id="q" placeholder="Filter models, providers, architectures...">
     <select id="dim">
-      <option value="intelligence">Intelligence</option>
-      <option value="coding">Coding</option>
-      <option value="agentic">Agentic</option>
+      <option value="aa">AA</option>
+      <option value="bl">BL</option>
+      <option value="composite">Composite</option>
     </select>
     <button class="btn ghost active" id="scaleLog">Log-10</button>
     <button class="btn ghost" id="scaleLin">Linear</button>
@@ -563,7 +584,7 @@ tbody tr:hover{background:#20242f}
   </div>
   <div class="grid2">
     <div class="card">
-      <h2>Trade-Off Frontier: Intelligence vs. Cost</h2>
+      <h2>Trade-Off Frontier: AA vs. Cost</h2>
       <div class="muted">Price-less models sit on the no-price rail (right edge). Pareto curve needs &ge;2 priced points.</div>
       <div id="chart"><svg id="plot" viewBox="0 0 800 480" preserveAspectRatio="none"></svg><div id="hud"></div></div>
       <div class="legend">
@@ -609,9 +630,9 @@ tbody tr:hover{background:#20242f}
       <thead><tr>
         <th data-sort="model" style="cursor:pointer">Model <span class="sort-icon"></span></th>
         <th data-sort="status" style="cursor:pointer">Status <span class="sort-icon"></span></th>
-        <th class="num" data-sort="intelligence" data-dim="intelligence" style="cursor:pointer">Intelligence <span class="sort-icon"></span></th>
-        <th class="num" data-sort="coding" data-dim="coding" style="cursor:pointer">Coding <span class="sort-icon"></span></th>
-        <th class="num" data-sort="agentic" data-dim="agentic" style="cursor:pointer">Agentic <span class="sort-icon"></span></th>
+        <th class="num" data-sort="aa" data-dim="aa" style="cursor:pointer">AA <span class="sort-icon"></span></th>
+        <th class="num" data-sort="bl" data-dim="bl" style="cursor:pointer">BL <span class="sort-icon"></span></th>
+        <th class="num" data-sort="composite" data-dim="composite" style="cursor:pointer">Composite <span class="sort-icon"></span></th>
         <th class="num">TTFT</th>
         <th class="num">Price /1M</th><th>Action</th>
       </tr></thead>
@@ -631,7 +652,7 @@ tbody tr:hover{background:#20242f}
 </div></div>
 <script>
 var DATA = __RADAR_PAYLOAD__;
-var state = {q:"", dim:"intelligence", log:true, tab:"active", staged:[], pins:(DATA.pins||[]).slice(), sortCol:null, sortDir:"asc"};
+var state = {q:"", dim:"aa", log:true, tab:"active", staged:[], pins:(DATA.pins||[]).slice(), sortCol:null, sortDir:"asc"};
 try {
   var saved = JSON.parse(localStorage.getItem("radar_pins") || "[]");
   if (saved.length) state.pins = saved;
@@ -866,7 +887,7 @@ function renderScatter(){
     s += '<text x="' + (pad.l - 8) + '" y="' + (gy + 3.5).toFixed(1) + '" fill="' + AX + '" font-size="10" font-family="JetBrains Mono,monospace" text-anchor="end">' + fmtY(t) + '</text>';
   });
   s += '<line x1="' + pad.l + '" x2="' + pad.l + '" y1="' + pad.t + '" y2="' + (H - pad.b) + '" stroke="' + AX + '"/>';
-  var yTitle = state.dim === "coding" ? "Coding" : (state.dim === "agentic" ? "Agentic" : "Intelligence");
+  var yTitle = state.dim === "bl" ? "BL" : (state.dim === "composite" ? "Composite" : "AA");
   s += '<text x="14" y="' + (H / 2) + '" fill="' + AX + '" font-size="11" text-anchor="middle" transform="rotate(-90 14 ' + (H / 2) + ')">' + yTitle + '</text>';
   // X axis: baseline + ticks + gridlines + title.
   var xticks = [];
@@ -960,8 +981,8 @@ function showHud(m, g){
   var hud = document.getElementById("hud");
   var flag = byId[DATA.flagship_id];
   var delta = "";
-  if (flag && flag.id !== m.id && m.scores.intelligence != null && flag.scores.intelligence != null) {
-    var d = m.scores.intelligence - flag.scores.intelligence;
+  if (flag && flag.id !== m.id && m.scores.aa != null && flag.scores.aa != null) {
+    var d = m.scores.aa - flag.scores.aa;
     delta = '<div>D vs ' + esc(flag.display) + ': <b>' + (d >= 0 ? "+" : "") + d.toFixed(1) + ' pts</b></div>';
   }
   var scoreVal = dimVal(m);
@@ -1019,7 +1040,7 @@ function renderTable(){
       } else if (state.sortCol === "status") {
         va = getStatusLabel(a).toLowerCase();
         vb = getStatusLabel(b).toLowerCase();
-      } else if (state.sortCol === "intelligence" || state.sortCol === "coding" || state.sortCol === "agentic") {
+      } else if (state.sortCol === "aa" || state.sortCol === "bl" || state.sortCol === "composite") {
         va = a.scores[state.sortCol];
         vb = b.scores[state.sortCol];
       }
@@ -1053,9 +1074,9 @@ function renderTable(){
     var ttft = m.scores.ttft_ms != null ? m.scores.ttft_ms.toFixed(0) + "ms" : "\\u2014";    return '<tr><td><b>' + esc(m.display) + '</b><div class="mono" style="color:var(--muted)">' +
       esc(m.provider_id) + (m.tag_tier ? ' \\u00b7 ' + esc(m.tag_tier) : '') + '</div></td>' +
       '<td>' + tierBadge(m.tier, pinned) + '</td>' +
-      cell(m.scores.intelligence != null ? m.scores.intelligence : "\\u2014", "intelligence") +
-      cell(m.scores.coding != null ? m.scores.coding : "\\u2014", "coding") +
-      cell(m.scores.agentic != null ? m.scores.agentic : "\\u2014", "agentic") +
+      cell(m.scores.aa != null ? m.scores.aa : "\\u2014", "aa") +
+      cell(m.scores.bl != null ? m.scores.bl : "\\u2014", "bl") +
+      cell(m.scores.composite != null ? m.scores.composite : "\\u2014", "composite") +
       cell(ttft) +
       '<td class="num">' + fmtPrice(m.price_per_1m) + '</td><td>' + action + '</td></tr>';
   });

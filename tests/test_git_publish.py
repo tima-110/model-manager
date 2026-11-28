@@ -193,10 +193,10 @@ def test_schedule_pipeline_git_publish(tmp_path: Path):
         dashboard=DashboardConfig(enabled=True, git_enabled=True, git_branch="main"),
     )
 
-    with patch("model_manager.domain.scores.get_api_key", return_value="k"), \
-         patch("model_manager.domain.scores.fetch_aa_data", return_value={"m": 1}), \
-         patch("model_manager.domain.scores.process_aa_data"), \
-         patch("model_manager.domain.scores.merge_agentic_scores"), \
+    with patch("model_manager.domain.scores.fetch_selected_scores", return_value={
+             "AA": {"success": True, "count": 1},
+             "BL": {"success": True, "count": 2},
+         }), \
          patch("model_manager.domain.scores.sync_scores_to_models", return_value=1), \
          patch("model_manager.domain.tags.assign_tier_tags", return_value=(1, {}, 60.0)), \
          patch("model_manager.domain.providers.list_providers", return_value=[]), \

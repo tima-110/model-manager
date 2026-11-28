@@ -31,10 +31,14 @@ absence across two fetches) — never a single 500/503/429, which are transient
 by policy. Check `model_blocks.json` reason before asserting.
 
 ## "Belongs in tier N" (estimated, for unmapped models)
-Composite = mean of available intelligence/coding/agentic; divide by the
-current library leader's composite (find via top `scores list` entries);
-apply `tags.tier1_min_ratio` / `tier2_min_ratio` from config. Label
-explicitly **estimated** — confirmed only after mapping + `models tag tier`.
+Use `models tag tier --dry-run --json` after proposing explicit `aa_slug` /
+`bl_slug` mappings. Each provider is min-max normalized independently over the
+live eligible cohort (top 1, bottom 0, zero span 0.5); composite = mean of
+available normalized providers, never counting missing providers as zero. Apply
+`tags.tier1_min_ratio` / `tier2_min_ratio` to the live leader. Do not average raw
+AA and BL values or use legacy intelligence/coding/agentic dimensions. Label the
+result **estimated** until mappings are confirmed and `models tag tier` runs.
+BL contributes only when its mapped record is ranking-eligible Supported.
 
 ## "No score data"
 State `unscored — needs discovery`. Never tier, rank, or recommend inclusion

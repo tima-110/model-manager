@@ -6,7 +6,7 @@
 - `scores list --filter X --refresh` — re-fetches first (network; prefer cached)
 - `aliases resolve <id>` — trace any ID to identity + scores
 - `aliases audit <ids>` / `aliases discover <provider> <ids>` — mapping coverage gaps
-- `advisor best [--metric intelligence|coding|agentic]` — top mapped model per metric
+- `advisor best [--metric aa|bl|composite]` — top mapped model per provider/normalized metric
 - `advisor compare <ids>` — side-by-side
 - `doctor` — health report incl. blocks, proxy reachability, restart log
 - `schedule status` — timer state (read-only)
@@ -24,5 +24,5 @@
   sweep (network + API spend); rewrites `model_scan.json`, `models.json` scan
   status, and the block ledger
 - `providers fetch-all`, `providers ... scan` — network + API spend, rewrites caches
-- `scores fetch` — rewrites scores (tier inputs shift; aliases may reshuffle)
+- `scores fetch [--provider aa|bl|all]` — rewrites selected provider scores (defaults to both; tier inputs shift; aliases may reshuffle)
 - `schedule install/remove`, cost-map builds — system-level side effects

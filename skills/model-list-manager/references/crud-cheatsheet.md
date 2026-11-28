@@ -11,22 +11,21 @@ Reads are always safe; every command below mutates `models.json` unless noted.
 - `aliases audit <csv-ids>` — mapped vs unmapped coverage
 - `aliases discover <provider> <csv-ids>` — suggested variant mappings
 - `models tag list` / `models tag tier --dry-run` — preview tier placement
-- `advisor compare <csv-ids>` / `advisor best [--metric intelligence|coding|agentic]`
+- `advisor compare <csv-ids>` / `advisor best [--metric aa|bl|composite]`
 - `reference-sets list [--json]` — named benchmark sets, items + per-slug scores
 
 ## Create
 - `models add <model-id> --family <F> --display-name <D> [--default-variant standard]`
   — new conceptual model shell (no slug, no providers yet).
-- `aliases add <model> --variant <v> --aa-slug <slug> [--family] [--display-name]`
-  — attaches the AA slug (creates variant if missing). NOTE: the CLI does not
-  snapshot scores inline (only `models discover` does, via
-  `scores.get_scores_for_slug`). Always run `scores sync` after so the
-  variant's `scores` snapshot is backfilled from `model_scores.json`.
-- `scores sync` — backfill `scores` snapshots for all variants with an
-  `aa_slug` (preserves existing agentic on API gaps). Required after any
-  `aliases add --aa-slug`, not needed after `models discover`.
-- `models discover <model-id> [--provider <p>]` — interactive 3-phase flow
-  (slug → variants → provider mapping). `--refresh` refetches caches + scores
+- `aliases add <model> --variant <v> --aa-slug <slug> [--bl-slug <slug>] [--family] [--display-name]`
+  — attaches independent AA/BL source identities (creates variant if missing).
+  BL identities must be explicitly chosen from Supported records; never infer
+  them from an AA slug. Always run `scores sync` after manual slug changes.
+- `scores sync` — merge provider snapshots into all mapped variants without
+  replacing one provider with another. A BL identity absent from the latest
+  Supported export loses only its BL snapshot.
+- `models discover <model-id> [--provider <p>]` — interactive flow
+  (AA slug → variants → explicit Supported BL slug → provider mapping). `--refresh` refetches caches + both score providers
   (network/spend — approval first). Never `--yolo` without explicit approval.
 - `aliases add <model> --variant <v> --provider <p> --provider-id <pid>`
   — attach one provider ID to a variant (repeat per provider; confirm each).
@@ -91,7 +90,7 @@ Reads are always safe; every command below mutates `models.json` unless noted.
 
 ## DeepSeek V4.1 Flash worked example (test case, dry-run)
 - Recon: `scores list --filter deepseek` → `deepseek-v4-1-flash` (DeepSeek V4.1
-  Flash (Max), I:39.5, C/A null, TTFT 0.804, TPS 214.9). Non-reasoning slug
+  Flash (Max), AA:39.5, BL unmapped, TTFT 0.804, TPS 214.9). Non-reasoning slug
   exists but skipped (reasoning-only default). Caches (2026-10-03): nvidia
   `deepseek-ai/deepseek-v4.1-flash`, ollama `deepseek-v4.1-flash`,
   huggingface `deepseek-ai/DeepSeek-V4.1-Flash`; openrouter-free + gemini: none.

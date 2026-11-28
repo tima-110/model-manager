@@ -9,7 +9,7 @@ from rich.table import Table
 from rich.progress import Progress, SpinnerColumn, TextColumn
 
 from model_manager.config import load_config, get_free_models_path, get_nvidia_models_path, get_ollama_models_path, get_huggingface_models_path
-from model_manager.domain import models, scores, aliases, discovery, auth, tags
+from model_manager.domain import models, scores, aliases, discovery, auth, tags, benchlm
 from .common import console, _run_discovery_cli_workflow
 
 models_app = typer.Typer(help="Manage the conceptual model library.")
@@ -328,7 +328,9 @@ def tag_tier(
 
     data = models.storage.load_models_data(cfg)
     only = None if show_all else tags.live_variant_keys(data, cfg)
-    tiers = tags.compute_tiers(data, t1_ratio=t1, t2_ratio=t2, only=only)
+    tiers, normalized_view, anchors = tags.compute_tiers_detailed(
+        data, t1_ratio=t1, t2_ratio=t2, only=only,
+    )
 
     if not tiers:
         console.print("[yellow]No scored variants found in models.json. Run 'scores sync' first.[/yellow]")
@@ -337,7 +339,20 @@ def tag_tier(
     tier_color = {"tier-1": "green", "tier-2": "yellow", "tier-3": "red"}
     rows = sorted(tiers.items())
     if json_output:
-        console.print(json.dumps({"tier1_ratio": t1, "tier2_ratio": t2, "variants": dict(rows)}, indent=2))
+        console.print(json.dumps({
+            "tier1_ratio": t1,
+            "tier2_ratio": t2,
+            "variants": dict(rows),
+            "scores": {
+                key: {
+                    "raw_scores": normalized_view[key]["raw_scores"],
+                    "normalized_scores": normalized_view[key]["normalized_scores"],
+                    "composite": normalized_view[key]["composite"],
+                }
+                for key, _ in rows
+            },
+            "normalization": anchors,
+        }, indent=2))
     else:
         table = Table(title=f"Tier Assignments (T1 >= {t1:.0%} of leader, T2 >= {t2:.0%})")
         table.add_column("Model / Variant", style="cyan")
@@ -432,8 +447,6 @@ def models_list(
         console.print("[yellow]No conceptual models defined in models.json.[/yellow]")
         return
 
-    all_scores = scores.list_all_scores(cfg)
-
     table = Table(title="Conceptual Model Library")
     table.add_column("Conceptual Model", style="cyan")
     table.add_column("Variant (Scores)", style="magenta")
@@ -462,14 +475,9 @@ def models_list(
             tier = next((t for t in v_info.get("tags", []) if t.startswith("tier-")), "")
 
             score_str = ""
-            slug = v_info.get("aa_slug")
-            if slug and slug in all_scores:
-                s = all_scores[slug].get("scores", {})
-                metrics = [
-                    ("I", s.get("intelligence")),
-                    ("C", s.get("coding")),
-                    ("A", s.get("agentic")),
-                ]
+            snapshot = scores.get_scores_for_variant(cfg, v_info)
+            if snapshot:
+                metrics = [("AA", snapshot["scores"].get("AA")), ("BL", snapshot["scores"].get("BL"))]
                 scores_list = [f"{label}: {val}" for label, val in metrics if val is not None]
                 if scores_list:
                     score_str = f" ({', '.join(scores_list)})"
@@ -581,6 +589,41 @@ def models_remove(
         else:
             console.print(f"[red]Error: Conceptual model {model} not found.[/red]")
 
+def _offer_bl_mapping(
+    cfg, model_id: str, variant_id: str, query: str, creator: str | None,
+) -> None:
+    """Offer explicit Supported BenchLM mappings for one variant."""
+    candidates = benchlm.search_bl_candidates(cfg, query, creator)
+    if not candidates:
+        console.print(f"[yellow]No Supported BenchLM candidates found for {variant_id}.[/yellow]")
+        return
+    table = Table(title=f"BenchLM Candidates for {variant_id} (Supported only)")
+    table.add_column("#", style="dim", width=3)
+    table.add_column("Slug", style="cyan")
+    table.add_column("Name", style="magenta")
+    table.add_column("Creator", style="green")
+    table.add_column("Score", justify="right")
+    for index, candidate in enumerate(candidates, 1):
+        table.add_row(
+            str(index), candidate["slug"], candidate["name"],
+            str(candidate.get("creator") or "N/A"), str(candidate.get("score")),
+        )
+    console.print(table)
+    choice = typer.prompt("Pick a BenchLM candidate (1-N) or 'skip'", default="skip")
+    if not choice.isdigit():
+        return
+    index = int(choice) - 1
+    if not 0 <= index < len(candidates):
+        return
+    picked_slug = candidates[index]["slug"]
+    picked_scores = scores.get_scores_for_slug(cfg, picked_slug, provider="BL")
+    aliases.add_alias(
+        cfg, model_id, variant_id=variant_id,
+        bl_slug=picked_slug, scores=picked_scores,
+    )
+    console.print(f"[green]Set BL slug for {variant_id} to {picked_slug}[/green]")
+
+
 @models_app.command("discover")
 def models_discover(
     model_id: str,
@@ -639,16 +682,16 @@ def models_discover(
             except Exception as e:
                 console.print(f"[yellow]Warning: Failed to refresh HuggingFace: {e}[/yellow]")
 
-            progress.add_task(description="Refreshing AA scores...", total=None)
+            progress.add_task(description="Refreshing AA and BenchLM scores...", total=None)
             try:
-                aa_api_key = scores.get_api_key()
-                if aa_api_key:
-                    raw = scores.fetch_aa_data(aa_api_key, cfg)
-                    scores.process_aa_data(raw, cfg)
-                else:
-                    console.print("[yellow]Warning: ARTIFICIAL_ANALYSIS_API_KEY missing, skipping AA refresh.[/yellow]")
+                fetch_results = scores.fetch_selected_scores(cfg, "all")
+                for score_provider, fetch_result in fetch_results.items():
+                    if fetch_result.get("success"):
+                        console.print(f"[dim]{score_provider}: synced {fetch_result['count']} scores.[/dim]")
+                    else:
+                        console.print(f"[yellow]Warning: {score_provider}: {fetch_result.get('error')}[/yellow]")
             except Exception as e:
-                console.print(f"[yellow]Warning: Failed to refresh AA scores: {e}[/yellow]")
+                console.print(f"[yellow]Warning: Failed to refresh scores: {e}[/yellow]")
 
     # --- Phase 1: Model Identification ---
     model_res = models.resolve_model(model_id, cfg)
@@ -721,6 +764,22 @@ def models_discover(
                             console.print("[yellow]No AA candidates found.[/yellow]")
                 else:
                     aliases.add_alias(cfg, model_id, variant_id=var_name)
+
+    # --- Phase 2b: Optional BenchLM identities (never guessed in --yolo mode) ---
+    model_res = models.resolve_model(model_id, cfg)
+    if not yolo:
+        console.print("\n[bold]Optional BenchLM score mappings...[/bold]")
+        for var in model_res["variants"]:
+            if var.get("bl_slug"):
+                continue
+            _offer_bl_mapping(
+                cfg, model_id, var["variant_id"],
+                model_res.get("display_name") or model_id,
+                model_res.get("family"),
+            )
+        model_res = models.resolve_model(model_id, cfg)
+    else:
+        console.print("[dim]Skipping BenchLM suggestions in --yolo mode; select BL identities explicitly.[/dim]")
 
     # --- Phase 3: Provider Mapping ---
     model_res = models.resolve_model(model_id, cfg)

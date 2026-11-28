@@ -32,14 +32,20 @@ def tmp_data_dir(tmp_path: Path) -> Path:
 
     # Sample scores
     scores = {
-        "meta": {"total_models": 1},
-        "models": {
-            "gemma-4-31b": {
-                "name": "Gemma 4 31B",
-                "scores": {"intelligence": 40, "coding": 30, "math": 20},
-                "last_synced": "2026-01-01T00:00:00Z"
-            }
-        }
+        "schema_version": 2,
+        "providers": {
+            "AA": {
+                "meta": {"total_models": 1, "source": "Artificial Analysis API v2"},
+                "models": {
+                    "gemma-4-31b": {
+                        "name": "Gemma 4 31B",
+                        "score": 40,
+                        "performance": {"ttft": 0.4, "tps": 50},
+                        "last_synced": "2026-01-01T00:00:00Z",
+                    }
+                },
+            },
+        },
     }
     (data_dir / "model_scores.json").write_text(json.dumps(scores))
 

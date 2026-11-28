@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -49,6 +50,38 @@ def _atomic_write_text(path: Path, content: str) -> None:
         raise
 
 
+def atomic_write_text(path: Path, content: str) -> None:
+    """Public atomic text writer shared by model and score persistence."""
+    _atomic_write_text(path, content)
+
+
+def atomic_write_json(path: Path, data: dict) -> None:
+    """Serialize and atomically write a JSON object."""
+    _atomic_write_text(path, json.dumps(data, indent=2))
+
+
+def backup_file(path: Path, label: str) -> Path | None:
+    """Copy *path* to a unique backup without overwriting an earlier one."""
+    if not path.exists():
+        return None
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    candidate = path.with_name(f"{path.name}.{label}-{stamp}.bak")
+    counter = 1
+    while candidate.exists():
+        candidate = path.with_name(f"{path.name}.{label}-{stamp}-{counter}.bak")
+        counter += 1
+    try:
+        with path.open("rb") as source, candidate.open("xb") as target:
+            shutil.copyfileobj(source, target)
+            target.flush()
+            os.fsync(target.fileno())
+        shutil.copystat(path, candidate)
+    except BaseException:
+        candidate.unlink(missing_ok=True)
+        raise
+    return candidate
+
+
 def load_models_data(config: AppConfig) -> dict:
     """Load the models.json file from the user data directory."""
     path = get_models_path(config)
@@ -71,5 +104,4 @@ def load_models_data(config: AppConfig) -> dict:
 
 def save_models_data(config: AppConfig, data: dict) -> None:
     """Save the models.json file to the user data directory atomically."""
-    path = get_models_path(config)
-    _atomic_write_text(path, json.dumps(data, indent=2))
+    atomic_write_json(get_models_path(config), data)

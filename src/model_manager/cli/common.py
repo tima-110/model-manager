@@ -26,9 +26,9 @@ console = Console()
 
 class SortOption(str, Enum):
     alpha = "alpha"
-    int = "int"
-    code = "code"
-    agentic = "agentic"
+    aa = "aa"
+    bl = "bl"
+    composite = "composite"
     ttft = "ttft"
     tps = "tps"
 

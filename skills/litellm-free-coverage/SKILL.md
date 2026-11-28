@@ -13,8 +13,9 @@ description: >
 # LiteLLM Free Coverage — Model Analysis & Recommendations
 
 You advise on which **free** models belong in this machine's LiteLLM configs. The library
-(`models.json`) maps provider model IDs to performance identities (`aa_slug`); tiers are
-*relative to the current leader*, so they shift as scores change. Free availability must
+(`models.json`) maps provider model IDs to independent AA/BL performance identities
+(`aa_slug`, `bl_slug`); tiers use the normalized live-composite leader, so they shift
+as scores or availability change. Free availability must
 be verified per provider, never assumed.
 
 ## Recon order (cheapest first)
@@ -58,13 +59,13 @@ never tier an unscored model.
 
 Source: diff fetched provider caches against mapped IDs (`aliases audit`,
 `aliases discover <provider> <ids>` for suggestions). Scores from
-`model_scores.json` by slug match; non-matching IDs go to Table 2.
+`model_scores.json` through explicit `aa_slug` / `bl_slug` mappings; non-matching IDs go to Table 2. Never assume an AA slug is also a BL slug.
 
 ## Workflow B — single-model assessment
 
 For a named model, report all five, in order:
-1. **AA scores** (intelligence/coding/agentic + data age).
-2. **Tier fit** (composite vs leader → which tier it lands in today).
+1. **Provider scores** (raw AA/BL, normalized composite, evidence and data age; BL Supported only).
+2. **Tier fit** (live-cohort normalized composite vs leader → which tier it lands in today).
 3. **Provider coverage** (who offers it, probe/scan health per provider, blocks).
 4. **Community standing** (AA leaderboard context available locally: rank-adjacent
    models, score recency; state plainly when the local data can't answer).

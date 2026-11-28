@@ -76,18 +76,17 @@ def _collect_candidates(config: AppConfig) -> dict[str, list[dict[str, Any]]]:
         if pc.keys and pc.litellm_prefix
     }
     blocked = blocks.blocked_set(config)
-    # Band only the live variants so the leader and ratio cutoffs track
-    # what can actually be served; blocked/excluded variants keep no say
-    # in where the tier boundaries fall.
+    # Use the same live cohort for normalization, tier bands, and ordering.
+    live = tags.live_variant_keys(data, config, blocked)
     tier_map = tags.compute_tiers(
         data,
         t1_ratio=config.tags.tier1_min_ratio,
         t2_ratio=config.tags.tier2_min_ratio,
-        only=tags.live_variant_keys(data, config, blocked),
+        only=live,
     )
 
     grouped: dict[str, list[dict[str, Any]]] = {t: [] for t in TIER_ALIAS_KEYS}
-    for key, v in tags.variant_scores(data).items():
+    for key, v in tags.variant_scores(data, only=live).items():
         info = v["info"]
         if info.get("include_in_litellm") is False:
             continue

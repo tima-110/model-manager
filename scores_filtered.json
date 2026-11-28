@@ -1,164 +1,270 @@
 {
   "models": {
-    "gemma-3-12b": {
+    "AA:gemma-3-12b": {
       "name": "Gemma 3 12B Instruct",
+      "slug": "gemma-3-12b",
+      "provider": "AA",
       "scores": {
-        "intelligence": 8.8,
-        "coding": 6.3,
-        "math": 18.3,
+        "AA": 8.8
+      },
+      "normalized_scores": {
+        "AA": 0.11627906976744187
+      },
+      "composite": 0.11627906976744187,
+      "performance": {
         "ttft": 0,
         "tps": 0
       }
     },
-    "gemma-3-1b": {
+    "AA:gemma-3-1b": {
       "name": "Gemma 3 1B Instruct",
+      "slug": "gemma-3-1b",
+      "provider": "AA",
       "scores": {
-        "intelligence": 5.6,
-        "coding": 0.2,
-        "math": 3.3,
+        "AA": 5.6
+      },
+      "normalized_scores": {
+        "AA": 0.02325581395348836
+      },
+      "composite": 0.02325581395348836,
+      "performance": {
         "ttft": 0,
         "tps": 0
       }
     },
-    "gemma-3-270m": {
+    "AA:gemma-3-270m": {
       "name": "Gemma 3 270M",
+      "slug": "gemma-3-270m",
+      "provider": "AA",
       "scores": {
-        "intelligence": 7.7,
-        "coding": 0,
-        "math": 2.3,
+        "AA": 7.7
+      },
+      "normalized_scores": {
+        "AA": 0.08430232558139535
+      },
+      "composite": 0.08430232558139535,
+      "performance": {
         "ttft": 0,
         "tps": 0
       }
     },
-    "gemma-3-27b": {
+    "AA:gemma-3-27b": {
       "name": "Gemma 3 27B Instruct",
+      "slug": "gemma-3-27b",
+      "provider": "AA",
       "scores": {
-        "intelligence": 10.3,
-        "coding": 9.6,
-        "math": 20.7,
+        "AA": 10.3
+      },
+      "normalized_scores": {
+        "AA": 0.15988372093023256
+      },
+      "composite": 0.15988372093023256,
+      "performance": {
         "ttft": 0,
         "tps": 0
       }
     },
-    "gemma-3-4b": {
+    "AA:gemma-3-4b": {
       "name": "Gemma 3 4B Instruct",
+      "slug": "gemma-3-4b",
+      "provider": "AA",
       "scores": {
-        "intelligence": 6.3,
-        "coding": 2.9,
-        "math": 12.7,
+        "AA": 6.3
+      },
+      "normalized_scores": {
+        "AA": 0.04360465116279069
+      },
+      "composite": 0.04360465116279069,
+      "performance": {
         "ttft": 0,
         "tps": 0
       }
     },
-    "gemma-3n-e2b": {
+    "AA:gemma-3n-e2b": {
       "name": "Gemma 3n E2B Instruct",
+      "slug": "gemma-3n-e2b",
+      "provider": "AA",
       "scores": {
-        "intelligence": 4.8,
-        "coding": 2.2,
-        "math": 10.3,
+        "AA": 4.8
+      },
+      "normalized_scores": {
+        "AA": 0.0
+      },
+      "composite": 0.0,
+      "performance": {
         "ttft": 0,
         "tps": 0
       }
     },
-    "gemma-3n-e4b": {
+    "AA:gemma-3n-e4b": {
       "name": "Gemma 3n E4B Instruct",
+      "slug": "gemma-3n-e4b",
+      "provider": "AA",
       "scores": {
-        "intelligence": 6.4,
-        "coding": 4.2,
-        "math": 14.3,
+        "AA": 6.4
+      },
+      "normalized_scores": {
+        "AA": 0.04651162790697675
+      },
+      "composite": 0.04651162790697675,
+      "performance": {
         "ttft": 0.547,
         "tps": 53.56
       }
     },
-    "gemma-3n-e4b-preview-0520": {
+    "AA:gemma-3n-e4b-preview-0520": {
       "name": "Gemma 3n E4B Instruct Preview (May '25)",
+      "slug": "gemma-3n-e4b-preview-0520",
+      "provider": "AA",
       "scores": {
-        "intelligence": 10.1,
-        "coding": null,
-        "math": null,
+        "AA": 10.1
+      },
+      "normalized_scores": {
+        "AA": 0.15406976744186043
+      },
+      "composite": 0.15406976744186043,
+      "performance": {
         "ttft": 0,
         "tps": 0
       }
     },
-    "gemma-4-26b-a4b-non-reasoning": {
+    "AA:gemma-4-26b-a4b-non-reasoning": {
       "name": "Gemma 4 26B A4B (Non-reasoning)",
+      "slug": "gemma-4-26b-a4b-non-reasoning",
+      "provider": "AA",
       "scores": {
-        "intelligence": 27.1,
-        "coding": 29.1,
-        "math": null,
+        "AA": 27.1
+      },
+      "normalized_scores": {
+        "AA": 0.6482558139534883
+      },
+      "composite": 0.6482558139534883,
+      "performance": {
         "ttft": 0.802,
         "tps": 71.134
       }
     },
-    "gemma-4-26b-a4b": {
+    "AA:gemma-4-26b-a4b": {
       "name": "Gemma 4 26B A4B (Reasoning)",
+      "slug": "gemma-4-26b-a4b",
+      "provider": "AA",
       "scores": {
-        "intelligence": 31.2,
-        "coding": 22.4,
-        "math": null,
+        "AA": 31.2
+      },
+      "normalized_scores": {
+        "AA": 0.7674418604651161
+      },
+      "composite": 0.7674418604651161,
+      "performance": {
         "ttft": 0,
         "tps": 0
       }
     },
-    "gemma-4-31b-non-reasoning": {
+    "AA:gemma-4-31b-non-reasoning": {
       "name": "Gemma 4 31B (Non-reasoning)",
+      "slug": "gemma-4-31b-non-reasoning",
+      "provider": "AA",
       "scores": {
-        "intelligence": 32.3,
-        "coding": 33.9,
-        "math": null,
+        "AA": 32.3
+      },
+      "normalized_scores": {
+        "AA": 0.7994186046511625
+      },
+      "composite": 0.7994186046511625,
+      "performance": {
         "ttft": 0.601,
         "tps": 18.023
       }
     },
-    "gemma-4-31b": {
+    "AA:gemma-4-31b": {
       "name": "Gemma 4 31B (Reasoning)",
+      "slug": "gemma-4-31b",
+      "provider": "AA",
       "scores": {
-        "intelligence": 39.2,
-        "coding": 38.7,
-        "math": null,
+        "AA": 39.2
+      },
+      "normalized_scores": {
+        "AA": 1.0
+      },
+      "composite": 1.0,
+      "performance": {
         "ttft": 0.998,
         "tps": 35.324
       }
     },
-    "gemma-4-e2b-non-reasoning": {
+    "AA:gemma-4-e2b-non-reasoning": {
       "name": "Gemma 4 E2B (Non-reasoning)",
+      "slug": "gemma-4-e2b-non-reasoning",
+      "provider": "AA",
       "scores": {
-        "intelligence": 12.1,
-        "coding": 8.3,
-        "math": null,
+        "AA": 12.1
+      },
+      "normalized_scores": {
+        "AA": 0.21220930232558136
+      },
+      "composite": 0.21220930232558136,
+      "performance": {
         "ttft": 0,
         "tps": 0
       }
     },
-    "gemma-4-e2b": {
+    "AA:gemma-4-e2b": {
       "name": "Gemma 4 E2B (Reasoning)",
+      "slug": "gemma-4-e2b",
+      "provider": "AA",
       "scores": {
-        "intelligence": 15.2,
-        "coding": 9,
-        "math": null,
+        "AA": 15.2
+      },
+      "normalized_scores": {
+        "AA": 0.30232558139534876
+      },
+      "composite": 0.30232558139534876,
+      "performance": {
         "ttft": 0,
         "tps": 0
       }
     },
-    "gemma-4-e4b-non-reasoning": {
+    "AA:gemma-4-e4b-non-reasoning": {
       "name": "Gemma 4 E4B (Non-reasoning)",
+      "slug": "gemma-4-e4b-non-reasoning",
+      "provider": "AA",
       "scores": {
-        "intelligence": 14.8,
-        "coding": 6.4,
-        "math": null,
+        "AA": 14.8
+      },
+      "normalized_scores": {
+        "AA": 0.2906976744186046
+      },
+      "composite": 0.2906976744186046,
+      "performance": {
         "ttft": 0,
         "tps": 0
       }
     },
-    "gemma-4-e4b": {
+    "AA:gemma-4-e4b": {
       "name": "Gemma 4 E4B (Reasoning)",
+      "slug": "gemma-4-e4b",
+      "provider": "AA",
       "scores": {
-        "intelligence": 18.8,
-        "coding": 13.7,
-        "math": null,
+        "AA": 18.8
+      },
+      "normalized_scores": {
+        "AA": 0.40697674418604646
+      },
+      "composite": 0.40697674418604646,
+      "performance": {
         "ttft": 0,
         "tps": 0
       }
+    }
+  },
+  "normalization": {
+    "AA": {
+      "min": 4.8,
+      "max": 39.2
+    },
+    "BL": {
+      "min": null,
+      "max": null
     }
   }
 }

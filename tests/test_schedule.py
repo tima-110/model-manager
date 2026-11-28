@@ -257,10 +257,10 @@ def test_execute_schedule_pipeline(tmp_path: Path):
     cfg = AppConfig(data_dir=tmp_path)
     fake_providers = [_fake_provider("NVIDIA"), _fake_provider("Gemini")]
 
-    with patch("model_manager.domain.scores.get_api_key", return_value="test-key"), \
-         patch("model_manager.domain.scores.fetch_aa_data", return_value={"models": []}), \
-         patch("model_manager.domain.scores.process_aa_data"), \
-         patch("model_manager.domain.scores.merge_agentic_scores"), \
+    with patch("model_manager.domain.scores.fetch_selected_scores", return_value={
+             "AA": {"success": True, "count": 1},
+             "BL": {"success": True, "count": 2},
+         }), \
          patch("model_manager.domain.scores.sync_scores_to_models", return_value=5), \
          patch("model_manager.domain.tags.assign_tier_tags", return_value=(2, {}, 60.0)), \
          patch("model_manager.domain.providers.list_providers", return_value=fake_providers), \
@@ -313,7 +313,8 @@ def test_execute_schedule_pipeline(tmp_path: Path):
 
         res = schedule.execute_schedule_pipeline(cfg)
 
-        assert "scores fetch: success" in res["steps"]
+        assert "scores fetch (AA): synced 1 models" in res["steps"]
+        assert "scores fetch (BL): synced 2 models" in res["steps"]
         assert "scores sync: updated 5 variants" in res["steps"]
         assert any(s.startswith("tags: updated 2 variants") for s in res["steps"])
         assert mock_fetch.call_count == 2
@@ -345,7 +346,7 @@ def test_execute_schedule_pipeline(tmp_path: Path):
         assert run_log.exists()
         record = _json.loads(run_log.read_text().strip().split("\n")[-1])
         assert record["error_count"] == 0
-        assert "scores fetch: success" in record["steps"]
+        assert "scores fetch (AA): synced 1 models" in record["steps"]
 
 
 def test_execute_schedule_pipeline_full_provider_scan_opt_in(tmp_path: Path):
@@ -374,7 +375,10 @@ def test_execute_schedule_pipeline_fetch_error_continues(tmp_path: Path):
     """A failing provider fetch is recorded but does not stop the pipeline."""
     cfg = AppConfig(data_dir=tmp_path)
 
-    with patch("model_manager.domain.scores.get_api_key", return_value=None), \
+    with patch("model_manager.domain.scores.fetch_selected_scores", return_value={
+             "AA": {"success": False, "error": "missing key"},
+             "BL": {"success": False, "error": "network unavailable"},
+         }), \
          patch("model_manager.domain.scores.sync_scores_to_models", return_value=0), \
          patch("model_manager.domain.tags.assign_tier_tags", return_value=(0, {}, 0.0)), \
          patch(
@@ -439,7 +443,10 @@ def test_execute_schedule_pipeline_prices_error_continues(tmp_path: Path):
     """A failing prices fetch is recorded but radar still runs on stale prices."""
     cfg = AppConfig(data_dir=tmp_path)
 
-    with patch("model_manager.domain.scores.get_api_key", return_value=None), \
+    with patch("model_manager.domain.scores.fetch_selected_scores", return_value={
+             "AA": {"success": False, "error": "missing key"},
+             "BL": {"success": False, "error": "network unavailable"},
+         }), \
          patch("model_manager.domain.scores.sync_scores_to_models", return_value=0), \
          patch("model_manager.domain.tags.assign_tier_tags", return_value=(0, {}, 0.0)), \
          patch(
@@ -674,10 +681,10 @@ def _pipeline_mocks(tmp_path: Path, scan_records: list[dict], gen_side_effect=No
     from contextlib import ExitStack
 
     stack = ExitStack()
-    stack.enter_context(patch("model_manager.domain.scores.get_api_key", return_value="k"))
-    stack.enter_context(patch("model_manager.domain.scores.fetch_aa_data", return_value={"m": 1}))
-    stack.enter_context(patch("model_manager.domain.scores.process_aa_data"))
-    stack.enter_context(patch("model_manager.domain.scores.merge_agentic_scores"))
+    stack.enter_context(patch("model_manager.domain.scores.fetch_selected_scores", return_value={
+        "AA": {"success": True, "count": 1},
+        "BL": {"success": True, "count": 2},
+    }))
     stack.enter_context(patch("model_manager.domain.scores.sync_scores_to_models", return_value=1))
     stack.enter_context(patch("model_manager.domain.tags.assign_tier_tags", return_value=(1, {}, 60.0)))
     stack.enter_context(patch(
