@@ -185,7 +185,7 @@ Tracked keys: `OPENROUTER_API_KEY`, `ARTIFICIAL_ANALYSIS_API_KEY`, `NVIDIA_API_K
 model-manager dashboard [--out PATH] [--git-push | --no-git-push] [--no-open] [--config PATH]
 ```
 
-Generates the HTML status dashboard. Opens it in a browser by default; `--no-open` only prints the output path.
+Generates the HTML status dashboard, including the Scores table (raw AA/BL plus the normalized composite, with a note defining the metric's 0–1 scale and per-provider coverage). Opens it in a browser by default; `--no-open` only prints the output path.
 - `--out PATH`: Write the HTML artifact to an explicit path (overrides config).
 - `--git-push` / `--no-git-push`: Force commit + push to Git on or off for this run (overrides `git_enabled`).
 
@@ -195,7 +195,7 @@ Generates the HTML status dashboard. Opens it in a browser by default; `--no-ope
 model-manager radar [--out PATH] [--git-push | --no-git-push] [--no-open] [--config PATH]
 ```
 
-Generates a static, self-contained radar page (selectable AA/BL/normalized-composite quality versus cost, AA reference pinning, insight cards, evaluation matrix, YAML draft export) from local JSON files only — no network, no live proxy connection. Same flags as `dashboard`; configure defaults plus pre-pinned AA baselines under `[radar]` (`out_dir`, `out_file`, `git_enabled`, `git_branch`, `pinned_references`).
+Generates a static, self-contained radar page (selectable AA/BL/normalized-composite quality versus cost — composite is the default, and each dimension reports its per-provider coverage so a missing provider reads as a gap rather than a zero; AA reference pinning, insight cards, evaluation matrix, YAML draft export) from local JSON files only — no network, no live proxy connection. Same flags as `dashboard`; configure defaults plus pre-pinned AA baselines under `[radar]` (`out_dir`, `out_file`, `git_enabled`, `git_branch`, `pinned_references`).
 
 ### `prices` — Manage the local price library
 

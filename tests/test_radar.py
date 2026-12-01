@@ -113,8 +113,8 @@ def test_radar_aa_index_covers_all_slugs(tmp_path: Path):
     assert 'if (pinned[m.id]) return true;' in html
     # Stale pins collapse onto live rows instead of duplicating them.
     assert 'function canonicalPinId(id){' in html
-    # HUD displays Score and model/variant; no dead TTFT dimension wiring remains.
-    assert '<span>Score ' in html
+    # HUD labels the plotted dimension and formats it dimension-aware.
+    assert "fmtDim(scoreVal)" in html
     assert 'data-dim="ttft"' not in html
 
 
@@ -141,6 +141,52 @@ def test_radar_catalog_carries_scores(tmp_path: Path):
     entry = next(e for e in data["reference_catalog"] if e["slug"] == "baseline-o")
     assert entry["scores"]["aa"] == 95.0
     assert "price_per_1m" in entry
+    # Catalog baselines normalize on the same cohort as the rows they sit beside.
+    assert entry["scores"]["composite"] is not None
+
+
+def test_radar_counts_expose_provider_coverage(tmp_path: Path):
+    _seed_library(tmp_path)
+    data = collect_radar_data(_cfg(tmp_path))
+    counts = data["counts"]
+    aa = sum(1 for r in data["models"] if r["scores"]["aa"] is not None)
+    bl = sum(1 for r in data["models"] if r["scores"]["bl"] is not None)
+    composite = sum(1 for r in data["models"] if r["scores"]["composite"] is not None)
+    assert counts["aa_scored"] == aa
+    assert counts["bl_scored"] == bl
+    assert counts["composite_scored"] == composite
+    assert counts["composite_scored"] == counts["aa_scored"]  # fixture has no BL mappings
+    # Every scored row carries a composite; no provider score is stranded.
+    assert all(
+        r["scores"]["composite"] is not None
+        for r in data["models"]
+        if r["scores"]["aa"] is not None or r["scores"]["bl"] is not None
+    )
+
+
+def test_radar_composite_is_the_default_dimension(tmp_path: Path):
+    _seed_library(tmp_path)
+    html = generate_radar(_cfg(tmp_path)).read_text()
+    assert 'dim:"composite"' in html
+    # Composite prints at the project's 3-decimal convention; raw providers 1.
+    assert 'state.dim === "composite" ? v.toFixed(3) : v.toFixed(1)' in html
+    # The chart title follows the selection instead of hardcoding AA.
+    assert 'titleEl.textContent = "Trade-Off Frontier: "' in html
+    assert "Trade-Off Frontier: Composite vs. Cost" in html
+    # HUD diff reads the selected dimension, not a hardcoded provider.
+    assert "flag.scores.aa" not in html
+    assert "function yTitleName" in html
+
+
+def test_radar_reports_quality_coverage(tmp_path: Path):
+    _seed_library(tmp_path)
+    html = generate_radar(_cfg(tmp_path)).read_text()
+    assert 'id="coverage"' in html
+    assert "Quality coverage: AA " in html
+    assert "a missing provider is not a zero" in html
+    assert "function dimCoverage" in html
+    # Both providers are credited now that BenchLM feeds the composite.
+    assert "benchlm.ai" in html
 
 
 def test_radar_scatter_has_axes(tmp_path: Path):

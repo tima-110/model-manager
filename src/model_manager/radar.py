@@ -100,14 +100,21 @@ def _source_scores(entry: dict) -> dict:
     }
 
 
-def _attach_composites(rows: list[dict]) -> None:
-    """Normalize across the radar population without changing tier anchors."""
-    normalized, _ = scoring.normalize_cohort({
-        row["id"]: {"AA": row["scores"]["aa"], "BL": row["scores"]["bl"]}
-        for row in rows
-    })
-    for row in rows:
-        row["scores"]["composite"] = normalized[row["id"]]["composite"]
+def _attach_composites(*groups: dict[str, dict]) -> None:
+    """Normalize every group over one shared population and write composites back.
+
+    Each group maps an arbitrary key to a score dict holding ``aa``/``bl``; the
+    cohort spans all groups, so catalog entries normalize on the same scale as
+    the live rows they sit next to. Missing providers never count as zero.
+    """
+    raw: dict[str, dict[str, float | int | None]] = {}
+    for group in groups:
+        for key, scores in group.items():
+            raw[key] = {"AA": scores.get("aa"), "BL": scores.get("bl")}
+    normalized, _ = scoring.normalize_cohort(raw)
+    for group in groups:
+        for key, scores in group.items():
+            scores["composite"] = normalized[key]["composite"]
 
 
 def _pid_lookup_keys(
@@ -365,21 +372,9 @@ def collect_radar_data(cfg: AppConfig) -> dict:
             "litellm_included": False,
         })
     rows.extend(pins)
-    _attach_composites(rows)
 
-    # Flagship: best normalized composite among included proxy rows.
-    flagship = None
-    for r in rows:
-        if r["tier"] != PROXY_TIER or not r["litellm_included"]:
-            continue
-        quality = r["scores"]["composite"]
-        if quality is None:
-            continue
-        if flagship is None or quality > flagship["scores"]["composite"]:
-            flagship = r
-
-    recommendations = _build_recommendations(rows, flagship, blocked_keys)
-
+    # Reference catalog (pin dropdown source). Built before the composite pass
+    # so catalog baselines normalize on the same scale as the rows beside them.
     catalog = []
     for slug, info in sorted(all_scores.items(), key=lambda kv: str(kv[1].get("name") or kv[0]).lower()):
         if len(catalog) >= _MAX_CATALOG:
@@ -399,6 +394,24 @@ def collect_radar_data(cfg: AppConfig) -> dict:
             "price_per_1m": prices_mod.lookup_price([slug], price_lib),
         })
 
+    _attach_composites(
+        {row["id"]: row["scores"] for row in rows},
+        {f"catalog/{entry['slug']}": entry["scores"] for entry in catalog},
+    )
+
+    # Flagship: best normalized composite among included proxy rows.
+    flagship = None
+    for r in rows:
+        if r["tier"] != PROXY_TIER or not r["litellm_included"]:
+            continue
+        quality = r["scores"]["composite"]
+        if quality is None:
+            continue
+        if flagship is None or quality > flagship["scores"]["composite"]:
+            flagship = r
+
+    recommendations = _build_recommendations(rows, flagship, blocked_keys)
+
     priced = sum(1 for r in rows if r["price_per_1m"] is not None)
     return {
         "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
@@ -417,6 +430,9 @@ def collect_radar_data(cfg: AppConfig) -> dict:
             "aa_index": sum(1 for r in rows if r["tier"] == AA_INDEX_TIER),
             "priced": priced,
             "total": len(rows),
+            "aa_scored": sum(1 for r in rows if r["scores"]["aa"] is not None),
+            "bl_scored": sum(1 for r in rows if r["scores"]["bl"] is not None),
+            "composite_scored": sum(1 for r in rows if r["scores"]["composite"] is not None),
         },
     }
 
@@ -584,8 +600,9 @@ tbody tr:hover{background:#20242f}
   </div>
   <div class="grid2">
     <div class="card">
-      <h2>Trade-Off Frontier: AA vs. Cost</h2>
+      <h2 id="chartTitle">Trade-Off Frontier: Composite vs. Cost</h2>
       <div class="muted">Price-less models sit on the no-price rail (right edge). Pareto curve needs &ge;2 priced points.</div>
+      <div class="muted" id="coverage"></div>
       <div id="chart"><svg id="plot" viewBox="0 0 800 480" preserveAspectRatio="none"></svg><div id="hud"></div></div>
       <div class="legend">
         <span><span class="dot" style="display:inline-block;background:#818cf8"></span> In LiteLLM Proxy</span>
@@ -639,7 +656,7 @@ tbody tr:hover{background:#20242f}
       <tbody></tbody>
     </table></div>
   </div>
-  <div class="attribution">Benchmark data from <a href="https://artificialanalysis.ai" target="_blank" rel="noopener">Artificial Analysis</a></div>
+  <div class="attribution">Benchmark data from <a href="https://artificialanalysis.ai" target="_blank" rel="noopener">Artificial Analysis</a> and <a href="https://benchlm.ai" target="_blank" rel="noopener">BenchLM.ai</a></div>
 </div>
 <div id="modal"><div class="box">
   <h2 style="margin-top:0">LiteLLM YAML Diff (draft)</h2>
@@ -652,7 +669,9 @@ tbody tr:hover{background:#20242f}
 </div></div>
 <script>
 var DATA = __RADAR_PAYLOAD__;
-var state = {q:"", dim:"aa", log:true, tab:"active", staged:[], pins:(DATA.pins||[]).slice(), sortCol:null, sortDir:"asc"};
+var state = {q:"", dim:"composite", log:true, tab:"active", staged:[], pins:(DATA.pins||[]).slice(), sortCol:null, sortDir:"asc"};
+var DIM_NAMES = {aa:"AA", bl:"BL", composite:"Composite"};
+function yTitleName(){ return DIM_NAMES[state.dim] || "AA"; }
 try {
   var saved = JSON.parse(localStorage.getItem("radar_pins") || "[]");
   if (saved.length) state.pins = saved;
@@ -773,9 +792,16 @@ function allRows(){
 function dimVal(m){
   return m.scores[state.dim];
 }
-function dimLabel(v){
+// Composite is a 0-1 normalized mean; raw provider scores are points.
+function fmtDim(v){
   if (v === null || v === undefined) return "\\u2014";
-  return (typeof v === "number") ? (Math.round(v*10)/10) : v;
+  if (typeof v !== "number") return String(v);
+  return state.dim === "composite" ? v.toFixed(3) : v.toFixed(1);
+}
+function dimCoverage(dim){
+  var c = DATA.counts || {};
+  var key = dim === "aa" ? "aa_scored" : (dim === "bl" ? "bl_scored" : "composite_scored");
+  return c[key] == null ? null : c[key];
 }
 function fmtPrice(p){ return (p === null || p === undefined) ? "\\u2014" : "$" + p.toFixed(2); }
 function esc(s){ return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;"); }
@@ -840,6 +866,19 @@ function renderMeta(){
     '<span class="pill"><span class="dot" style="background:#06b6d4"></span>Baselines: ' + c.references + '</span>' +
     '<span class="pill"><span class="dot" style="background:#94a3b8"></span>AA Index: ' + c.aa_index + '</span>' +
     '<span class="pill">Priced: ' + c.priced + '/' + c.total + ' (run <span class="mono">prices fetch</span> to fill gaps)</span>';
+  // Show per-provider coverage before a dimension change empties the plot.
+  var dimSel = document.getElementById("dim");
+  ["aa", "bl", "composite"].forEach(function(k){
+    var opt = dimSel.querySelector('option[value="' + k + '"]');
+    var n = dimCoverage(k);
+    if (opt && n != null) opt.textContent = DIM_NAMES[k] + " (" + n + ")";
+  });
+  var cov = document.getElementById("coverage");
+  if (cov) {
+    cov.textContent = "Quality coverage: AA " + c.aa_scored + " \\u00b7 BL " + c.bl_scored +
+      " \\u00b7 Composite " + c.composite_scored + " of " + c.total +
+      " rows \\u2014 a missing provider is not a zero.";
+  }
 }
 function renderScatter(){
   var svg = document.getElementById("plot");
@@ -875,7 +914,7 @@ function renderScatter(){
     return "$" + (Math.round(v * 100) / 100).toFixed(2);
   }
   function fmtY(v){
-    return String(parseFloat(v.toFixed(1)));
+    return state.dim === "composite" ? parseFloat(v.toFixed(3)).toString() : parseFloat(v.toFixed(1)).toString();
   }
   var s = "";
   // Y axis: baseline + ticks + gridlines + title.
@@ -887,7 +926,9 @@ function renderScatter(){
     s += '<text x="' + (pad.l - 8) + '" y="' + (gy + 3.5).toFixed(1) + '" fill="' + AX + '" font-size="10" font-family="JetBrains Mono,monospace" text-anchor="end">' + fmtY(t) + '</text>';
   });
   s += '<line x1="' + pad.l + '" x2="' + pad.l + '" y1="' + pad.t + '" y2="' + (H - pad.b) + '" stroke="' + AX + '"/>';
-  var yTitle = state.dim === "bl" ? "BL" : (state.dim === "composite" ? "Composite" : "AA");
+  var yTitle = yTitleName();
+  var titleEl = document.getElementById("chartTitle");
+  if (titleEl) titleEl.textContent = "Trade-Off Frontier: " + yTitle + " vs. Cost";
   s += '<text x="14" y="' + (H / 2) + '" fill="' + AX + '" font-size="11" text-anchor="middle" transform="rotate(-90 14 ' + (H / 2) + ')">' + yTitle + '</text>';
   // X axis: baseline + ticks + gridlines + title.
   var xticks = [];
@@ -946,7 +987,7 @@ function renderScatter(){
   pinLevels.forEach(function(p){
     var c = p.c;
     s += '<line x1="' + pad.l + '" x2="' + (W - pad.r) + '" y1="' + p.y.toFixed(1) + '" y2="' + p.y.toFixed(1) + '" stroke="' + c + '" stroke-width="1" stroke-dasharray="6 3" opacity="0.55"/>';
-    s += '<text x="' + (W - pad.r - 4) + '" y="' + (p.ly - 4).toFixed(1) + '" fill="' + c + '" font-size="10" font-family="JetBrains Mono,monospace" text-anchor="end" opacity="0.9">' + esc(p.m.display) + ' ' + dimLabel(p.v) + '</text>';
+    s += '<text x="' + (W - pad.r - 4) + '" y="' + (p.ly - 4).toFixed(1) + '" fill="' + c + '" font-size="10" font-family="JetBrains Mono,monospace" text-anchor="end" opacity="0.9">' + esc(p.m.display) + ' ' + fmtDim(p.v) + '</text>';
   });
   // Rail separator when unpriced points exist.
   if (priced.length !== pts.length) {
@@ -981,13 +1022,15 @@ function showHud(m, g){
   var hud = document.getElementById("hud");
   var flag = byId[DATA.flagship_id];
   var delta = "";
-  if (flag && flag.id !== m.id && m.scores.aa != null && flag.scores.aa != null) {
-    var d = m.scores.aa - flag.scores.aa;
-    delta = '<div>D vs ' + esc(flag.display) + ': <b>' + (d >= 0 ? "+" : "") + d.toFixed(1) + ' pts</b></div>';
+  var mine = dimVal(m), theirs = flag ? dimVal(flag) : null;
+  if (flag && flag.id !== m.id && mine != null && theirs != null) {
+    var d = mine - theirs;
+    delta = '<div>' + yTitleName() + ' vs ' + esc(flag.display) + ': <b>' +
+      (d >= 0 ? "+" : "") + fmtDim(d) + '</b></div>';
   }
   var scoreVal = dimVal(m);
   hud.innerHTML = '<b>' + esc(m.display) + ' (' + esc(m.variant) + ')</b> <span class="mono" style="color:var(--muted)">' + esc(m.provider) + '</span>' +
-    '<div class="row"><span>Score ' + (scoreVal != null ? scoreVal : "\\u2014") + '</span>' +
+    '<div class="row"><span>' + yTitleName() + ' ' + fmtDim(scoreVal) + '</span>' +
     '<span>' + fmtPrice(m.price_per_1m) + '</span>' +
     '<span>' + (m.scores.ttft_ms != null ? m.scores.ttft_ms + "ms" : "\\u2014") + '</span></div>' + delta +
     '<button class="btn" style="margin-top:.3rem" data-stage="' + esc(m.id) + '">+ Stage in YAML</button>';
@@ -1074,9 +1117,9 @@ function renderTable(){
     var ttft = m.scores.ttft_ms != null ? m.scores.ttft_ms.toFixed(0) + "ms" : "\\u2014";    return '<tr><td><b>' + esc(m.display) + '</b><div class="mono" style="color:var(--muted)">' +
       esc(m.provider_id) + (m.tag_tier ? ' \\u00b7 ' + esc(m.tag_tier) : '') + '</div></td>' +
       '<td>' + tierBadge(m.tier, pinned) + '</td>' +
-      cell(m.scores.aa != null ? m.scores.aa : "\\u2014", "aa") +
-      cell(m.scores.bl != null ? m.scores.bl : "\\u2014", "bl") +
-      cell(m.scores.composite != null ? m.scores.composite : "\\u2014", "composite") +
+      cell(fmtDim(m.scores.aa), "aa") +
+      cell(fmtDim(m.scores.bl), "bl") +
+      cell(fmtDim(m.scores.composite), "composite") +
       cell(ttft) +
       '<td class="num">' + fmtPrice(m.price_per_1m) + '</td><td>' + action + '</td></tr>';
   });

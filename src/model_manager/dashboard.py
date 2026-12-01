@@ -159,6 +159,13 @@ def _collect_data(cfg: AppConfig) -> dict:
 
     # --- Top scores list ---
     score_rows = _build_score_rows(lib_models, all_scores, scores.list_provider_scores(cfg, "BL"))
+    score_coverage = {
+        provider: sum(1 for row in score_rows if row[provider] is not None)
+        for provider in ("AA", "BL")
+    }
+    score_coverage["composite"] = sum(
+        1 for row in score_rows if row["composite"] is not None
+    )
 
     # --- Reference sets ---
     reference_sets = models_data.get("reference_sets", {})
@@ -305,6 +312,7 @@ def _collect_data(cfg: AppConfig) -> dict:
         "last_updated": last_updated,
         "health_rows": health_rows,
         "score_rows": score_rows,
+        "score_coverage": score_coverage,
         "reference_sets": reference_sets,
         "all_scores": all_scores,
         "model_rows": model_rows,
@@ -469,6 +477,14 @@ def _render_html(data: dict) -> str:
 
     # --- Scores table ---
     score_rows = r["score_rows"]
+    coverage = r.get("score_coverage", {})
+    score_note = (
+        f'<div class="score-note">Composite (0&ndash;1) is the equal-weight mean of each '
+        f'variant\'s min-max normalized provider scores over {len(score_rows)} scored variants; '
+        f'a provider with no score is skipped, never counted as zero. '
+        f'Coverage: AA {coverage.get("AA", 0)} &middot; BL {coverage.get("BL", 0)} '
+        f'&middot; Composite {coverage.get("composite", 0)}.</div>'
+    )
     scores_table = ""
     if score_rows:
         scores_table = '''<table class="data-table sortable" id="scoresTable">
@@ -849,6 +865,7 @@ def _render_html(data: dict) -> str:
   code {{ background: #1d1f2e; padding: 0.1rem 0.3rem; border-radius: 3px; font-size: 0.82rem; }}
   .section-row {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 0.75rem; }}
   .tier-summary {{ margin: 0.5rem 0 1rem; font-size: 0.85rem; color: #565f89; }}
+  .score-note {{ margin: 0 0 0.75rem; font-size: 0.8rem; color: #565f89; line-height: 1.5; }}
   .tier-summary span {{ margin-right: 0.75rem; font-weight: 600; }}
   .tier-badge {{ display: inline-block; padding: 0.05rem 0.5rem; border-radius: 10px; font-size: 0.72rem; font-weight: 700; }}
   .tier-badge.tier-1 {{ background: rgba(158,206,106,0.15); color: #9ece6a; }}
@@ -915,6 +932,7 @@ function sortTable(n, isNumeric) {{
   {cards}
 
   <h2>Scores</h2>
+  {score_note}
   {scores_table}
 
   <h2>Reference Sets</h2>
@@ -950,7 +968,7 @@ function sortTable(n, isNumeric) {{
   <h2>System Paths</h2>
   <table class="data-table">{paths_table}</table>
 
-  <div class="attribution">Benchmark data from <a href="https://artificialanalysis.ai" target="_blank" rel="noopener">Artificial Analysis</a></div>
+  <div class="attribution">Benchmark data from <a href="https://artificialanalysis.ai" target="_blank" rel="noopener">Artificial Analysis</a> and <a href="https://benchlm.ai" target="_blank" rel="noopener">BenchLM.ai</a></div>
 </div>
 </body>
 </html>"""

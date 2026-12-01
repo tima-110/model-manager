@@ -49,11 +49,11 @@ File-level detail lives in `references/data-map.md`; command flags in
 
 Two tables, always, grouped by estimated tier (composite vs current leader ratios):
 
-**Table 1 — scored but unmapped** (offered by ≥1 provider, has AA scores, in no
-variant): columns Model (provider ID) | Providers offering | Intelligence |
-Coding | Est. tier | Suggested action (map-to-variant vs new model).
+**Table 1 — scored but unmapped** (offered by ≥1 provider, has AA or BL scores, in no
+variant): columns Model (provider ID) | Providers offering | AA | BL | Composite |
+Est. tier | Suggested action (map-to-variant vs new model).
 
-**Table 2 — offered but unscored** (no AA slug match): columns Model | Providers.
+**Table 2 — offered but unscored** (no AA or BL slug match): columns Model | Providers.
 Mark clearly: *"unscored — needs discovery, no tier claim."* Never invent scores;
 never tier an unscored model.
 

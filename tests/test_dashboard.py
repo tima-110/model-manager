@@ -1,6 +1,8 @@
 """Tests for dashboard generation, including the fallback chains section."""
 from __future__ import annotations
 
+import json
+import re
 from pathlib import Path
 
 from model_manager.config import AppConfig
@@ -67,6 +69,29 @@ def test_dashboard_renders_scores_table(tmp_path: Path):
     assert ">BL " in html
     assert "Composite" in html
     assert "sortTable" in html
+
+
+def test_dashboard_explains_composite_and_coverage(tmp_path: Path):
+    cfg = _empty_cfg(tmp_path)
+    (cfg.data_dir / "model_scores.json").write_text(
+        '{"schema_version": 2, "providers": {"AA": {"models": {"with-both": {"score": 90, "performance": {}}, '
+        '"aa-only": {"score": 70, "performance": {}}}}, "BL": {"models": {"with-both": {"score": 85}}}}}'
+    )
+    (cfg.data_dir / "models.json").write_text(json.dumps({"models": {
+        "m/with-both": {"variants": {"standard": {"aa_slug": "with-both", "bl_slug": "with-both"}}},
+        "m/aa-only": {"variants": {"standard": {"aa_slug": "aa-only"}}},
+    }}))
+    html = generate_dashboard(cfg).read_text()
+    # One note defines the metric and its scale, then states per-provider coverage.
+    note = re.search(r'<div class="score-note">(.*?)</div>', html, re.S)
+    assert note, "score note missing"
+    body = note.group(1)
+    assert "0&ndash;1" in body
+    assert "never counted as zero" in body
+    assert "over 2 scored variants" in body
+    assert "AA 2" in body and "BL 1" in body and "Composite 2" in body
+    # BenchLM is credited alongside Artificial Analysis now that BL feeds the composite.
+    assert "benchlm.ai" in html
 
 
 def test_dashboard_renders_user_defined_fallbacks(tmp_path: Path):
